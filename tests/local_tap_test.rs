@@ -145,8 +145,14 @@ fn local_git_tap_installs_and_updates_only_commits_on_the_selected_branch() {
     f.commit(&source, "second release");
     let second_release = f.git(&source, &["rev-parse", "HEAD"]);
     f.git(&source, &["checkout", "main"]);
-    success(f.cli(&["tap", "update", tap]));
+    success(f.cli(&["tap", "update", tap, "--install-new"]));
     assert!(f.db()["taps"][tap]["cached_registry"]["skills"]["new"].is_object());
+    assert!(f.db()["installed"]["local/my-skills/new"].is_object());
+    assert!(
+        fs::read_to_string(f.state().join("skills/local/my-skills/new/SKILL.md"))
+            .unwrap()
+            .contains("Added in second release")
+    );
     success(f.cli(&["update", "local/my-skills/primary"]));
     assert!(read_installed().contains("Second release"));
     assert!(fs::read_to_string(&source_skill).unwrap().contains("Only on main"));
@@ -175,7 +181,6 @@ fn local_git_tap_installs_and_updates_only_commits_on_the_selected_branch() {
     fs::rename(missing, &source).unwrap();
 
     // Pruning a confirmed deletion keeps other skills and never edits the source.
-    success(f.cli(&["install", "local/my-skills/new"]));
     f.git(&source, &["checkout", branch]);
     f.git(&source, &["rm", "skills/new/SKILL.md"]);
     f.commit(&source, "remove new skill");
@@ -439,6 +444,23 @@ fn local_git_tap_never_follows_symlinks_in_managed_clone_paths() {
         f.db()["taps"]["local/repo"]["url"],
         source.canonicalize().unwrap().to_str().unwrap()
     );
+
+    // Installing newly discovered skills must also reject redirected install paths.
+    let install_owner = relocated.join("skills/local");
+    fs::create_dir_all(install_owner.parent().unwrap()).unwrap();
+    symlink(&source, &install_owner).unwrap();
+    skill(
+        &source.join("skills/new/SKILL.md"),
+        "new",
+        "Only install inside managed storage",
+    );
+    f.commit(&source, "add a new skill");
+    let output = success(f.cli(&["tap", "update", "local/repo", "--install-new"]));
+    assert!(output.contains("Managed path is not a real directory"), "{output}");
+    assert!(!source.join("repo").exists());
+    assert!(f.db()["installed"]["local/repo/new"].is_null());
+    fs::remove_file(install_owner).unwrap();
+
     fs::remove_dir_all(&cache_owner).unwrap();
     symlink(&f.project, &cache_owner).unwrap();
     failure(

@@ -130,9 +130,10 @@ skillshub tap add --local "/path/to/my skills" --name local/my-skills --branch d
 # Update tap registries (re-discover skills)
 skillshub tap update                        # Update all taps
 skillshub tap update anthropics/skills      # Update specific tap
+skillshub tap update anthropics/skills --install-new  # Install new skills found during this refresh
 skillshub tap update --prune                # Also uninstall installed skills that were renamed/removed upstream
 
-# Install all skills from a specific tap
+# Install every missing skill from a specific tap
 skillshub tap install-all anthropics/skills
 
 # Remove a tap (also uninstalls all its skills)
@@ -141,6 +142,8 @@ skillshub tap remove vercel-labs/agent-skills
 # Remove a tap but keep its installed skills
 skillshub tap remove vercel-labs/agent-skills --keep-skills
 ```
+
+`--install-new` requires a tap name. It installs skills that were absent from the tap's previous cached registry and are not already installed. If there is no previous cache, the refresh saves one and installs nothing. A plain refresh also advances the cache, so it can use up the set of new skills. To retry an install that failed, run `skillshub install <tap>/<skill>`. Use `skillshub tap install-all <tap>` to install all missing skills, including older ones.
 
 For a local tap, use an unused `owner/repo` ID. Skillshub stores the repository's absolute path and clones it into its own cache. It sees only commits on the selected branch (or the repository's default branch if you omit `--branch`), not staged or uncommitted edits. Use `skillshub tap update local/my-skills` to refresh the list of skills and `skillshub update local/my-skills/<skill>` to update an installed copy. Removing the tap leaves the source repository alone.
 
@@ -243,6 +246,11 @@ Skillshub automatically detects and links to these coding agents:
 | Warp     | `~/.warp`      | `~/.warp/skills`      |
 | Cline    | `~/.cline`     | `~/.cline/skills`     |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` |
+| Crush    | `~/.config/crush` (Unix default) | `~/.config/crush/skills` (Unix default) |
+
+Skillshub detects Crush as `.crush` when its user directory already exists. On Unix, an absolute `XDG_CONFIG_HOME` sets the directory to `$XDG_CONFIG_HOME/crush`. On Windows, Skillshub uses `%LOCALAPPDATA%\crush` or falls back to `%USERPROFILE%\AppData\Local\crush`.
+
+`skillshub link` writes to the `skills` subdirectory even if Claude is also detected. Skillshub does not use a project's `.crush/skills` directory or the `CRUSH_SKILLS_DIR` override for linking.
 
 ## GitHub API & Authentication
 

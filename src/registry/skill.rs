@@ -90,14 +90,12 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
     }
 
     // Get tap info
-    let tap = db::get_tap(&db, &skill_id.tap)
-        .with_context(|| {
-            format!(
-                "Tap '{}' not found. Add it with 'skillshub tap add <url>'",
-                skill_id.tap
-            )
-        })?
-        .clone();
+    let tap = db::get_tap(&db, &skill_id.tap).with_context(|| {
+        format!(
+            "Tap '{}' not found. Add it with 'skillshub tap add <url>'",
+            skill_id.tap
+        )
+    })?;
 
     // Get registry to verify skill exists
     let registry = get_tap_registry(&db, &skill_id.tap)?.with_context(|| {
@@ -120,15 +118,19 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         check_local_managed_dir(&dest, source)?;
     }
 
-    // For the default (bundled) tap, install from local bundled skills directory.
-    let commit = if tap.is_default || skill_id.tap == DEFAULT_TAP_NAME {
+    let bundled_source = if tap.is_default || skill_id.tap == DEFAULT_TAP_NAME {
+        bundled_skill_source(&skill_id.skill)
+    } else {
+        None
+    };
+    let commit = if let Some(source) = bundled_source {
         if requested_commit.is_some() {
             println!(
                 "  {} @commit specifier is ignored for bundled default tap skills (using local copy)",
                 "!".yellow()
             );
         }
-        install_from_local(&skill_id.skill, &dest)?;
+        install_from_local(&source, &dest)?;
         println!("  {} Installed from bundled skills (no network required)", "✓".green());
         None // local install has no remote commit SHA
     } else if requested_commit.is_some() && !tap.is_gist() {
@@ -136,22 +138,12 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         anyhow::bail!("Pinned commits are not supported for git-based taps.");
     } else {
         // Install from local tap clone (no API fallback)
-        let commit = install_from_clone(&skill_id.tap, &tap, &skill_entry.path, &dest)?;
+        let commit = install_from_clone(&skill_id.tap, tap, &skill_entry.path, &dest)?;
         println!("  {} Installed from local tap clone", "✓".green());
         commit
     };
 
-    // Record in database
-    let installed = InstalledSkill {
-        tap: skill_id.tap.clone(),
-        skill: skill_id.skill.clone(),
-        commit,
-        installed_at: Utc::now(),
-        source_url: Some(tap.url.clone()),
-        source_path: Some(skill_entry.path.clone()),
-        gist_updated_at: None,
-    };
-
+    let installed = tap_install_record(&skill_id.tap, &skill_id.skill, commit, &tap.url, &skill_entry.path);
     db::add_installed_skill(&mut db, &skill_id.full_name(), installed);
     db::save_db(&db)?;
 
@@ -163,6 +155,65 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
     );
 
     Ok(true)
+}
+
+/// Copy newly discovered skills from the refreshed clone without reloading or saving the database.
+pub(super) fn install_new_from_tap(
+    db: &mut Database,
+    install_dir: &Path,
+    tap_name: &str,
+    clone_dir: &Path,
+    new_skills: &[String],
+) -> usize {
+    let tap = &db.taps[tap_name];
+    let registry = tap.cached_registry.as_ref().unwrap();
+    let mut commit = None;
+    let mut installed_count = 0;
+
+    for skill_name in new_skills {
+        let full_name = format!("{tap_name}/{skill_name}");
+        if db.installed.contains_key(&full_name) {
+            continue;
+        }
+
+        let skill_path = &registry.skills[skill_name].path;
+        let dest = install_dir.join(tap_name).join(skill_name);
+        let result = tap
+            .local_source_path()
+            .map_or(Ok(()), |source| check_local_managed_dir(&dest, source))
+            .and_then(|()| copy_skill_from_clone(clone_dir, skill_path, &dest, false));
+        if let Err(e) = result {
+            println!("    {} Failed to install '{}': {:#}", "✗".red(), full_name, e);
+            println!("      Retry with 'skillshub install {}'", full_name);
+            continue;
+        }
+
+        let commit = commit.get_or_insert_with(|| git_head_sha(clone_dir).ok()).clone();
+        let installed = tap_install_record(tap_name, skill_name, commit, &tap.url, skill_path);
+        println!("    {} Installed '{}' to {}", "✓".green(), full_name, dest.display());
+        db.installed.insert(full_name, installed);
+        installed_count += 1;
+    }
+
+    installed_count
+}
+
+fn tap_install_record(
+    tap: &str,
+    skill: &str,
+    commit: Option<String>,
+    source_url: &str,
+    source_path: &str,
+) -> InstalledSkill {
+    InstalledSkill {
+        tap: tap.to_string(),
+        skill: skill.to_string(),
+        commit,
+        installed_at: Utc::now(),
+        source_url: Some(source_url.to_string()),
+        source_path: Some(source_path.to_string()),
+        gist_updated_at: None,
+    }
 }
 
 /// Add a skill directly from a GitHub URL
@@ -375,20 +426,13 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Install from local bundled skills directory (for the default tap).
-/// Copies the skill directory from the bundled skills path to the destination.
-fn install_from_local(skill_name: &str, dest: &std::path::Path) -> Result<()> {
-    let skills_dir = get_embedded_skills_dir()?;
-    let source = skills_dir.join(skill_name);
+fn bundled_skill_source(skill_name: &str) -> Option<PathBuf> {
+    let source = get_embedded_skills_dir().ok()?.join(skill_name);
+    source.join("SKILL.md").is_file().then_some(source)
+}
 
-    if !source.exists() {
-        anyhow::bail!(
-            "skill '{}' not found in bundled skills at {}",
-            skill_name,
-            source.display()
-        );
-    }
-
+/// Copy a skill from the bundled default tap.
+fn install_from_local(source: &Path, dest: &Path) -> Result<()> {
     // Remove destination if it exists (clean reinstall)
     if dest.exists() {
         std::fs::remove_dir_all(dest)?;
@@ -396,7 +440,7 @@ fn install_from_local(skill_name: &str, dest: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
 
     // Recursively copy the skill directory
-    copy_dir_contents(&source, dest)?;
+    copy_dir_contents(source, dest)?;
 
     Ok(())
 }
@@ -1533,15 +1577,8 @@ mod tests {
     }
 
     #[test]
-    fn test_install_from_local_nonexistent_skill_returns_error() {
-        // A definitely-nonexistent skill name: install_from_local should error
-        let tmp = std::env::temp_dir().join("skillshub_test_dest_nonexistent");
-        let result = install_from_local("__nonexistent_test_skill_xyz__", &tmp);
-        // Either the embedded dir is not found (Ok path fails) or skill is not in it
-        assert!(
-            result.is_err(),
-            "install_from_local should fail for a nonexistent skill"
-        );
+    fn test_bundled_skill_source_rejects_nonexistent_skill() {
+        assert!(bundled_skill_source("__nonexistent_test_skill_xyz__").is_none());
     }
 
     #[test]

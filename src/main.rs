@@ -76,7 +76,11 @@ fn main() -> Result<()> {
             }
             TapCommands::Remove { name, keep_skills } => remove_tap(&name, keep_skills)?,
             TapCommands::List => list_taps()?,
-            TapCommands::Update { name, prune } => update_tap(name.as_deref(), prune)?,
+            TapCommands::Update {
+                name,
+                prune,
+                install_new,
+            } => update_tap(name.as_deref(), prune, install_new)?,
             TapCommands::InstallAll { name } => install_all_from_tap(&name)?,
         },
         Commands::External(ext_cmd) => match ext_cmd {

@@ -167,6 +167,10 @@ pub enum TapCommands {
         /// Uninstall installed skills that no longer exist in the updated tap
         #[arg(long)]
         prune: bool,
+
+        /// Install skills added since the tap's last cached registry
+        #[arg(long, requires = "name")]
+        install_new: bool,
     },
 
     /// Install all skills from a specific tap
