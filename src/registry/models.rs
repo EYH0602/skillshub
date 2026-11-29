@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The main database stored at ~/.skillshub/db.json
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -28,8 +28,12 @@ pub struct Database {
 /// Information about a configured tap
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TapInfo {
-    /// GitHub URL of the tap repository
+    /// GitHub URL or absolute local path to the source repository
     pub url: String,
+
+    /// Absent in legacy entries, which used the URL to identify gists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<TapSourceKind>,
 
     /// Path to skills directory within the repo (e.g., "skills")
     pub skills_path: String,
@@ -51,6 +55,32 @@ pub struct TapInfo {
     pub branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TapSourceKind {
+    #[serde(rename = "github")]
+    GitHub,
+    Gist,
+    LocalGit,
+}
+
+impl TapInfo {
+    pub fn is_gist(&self) -> bool {
+        match self.source_kind {
+            Some(kind) => kind == TapSourceKind::Gist,
+            None => super::github::is_gist_url(&self.url),
+        }
+    }
+
+    pub fn is_local_git(&self) -> bool {
+        self.source_kind == Some(TapSourceKind::LocalGit)
+    }
+
+    pub fn local_source_path(&self) -> Option<&Path> {
+        self.is_local_git().then(|| Path::new(&self.url))
+    }
+}
+
 /// Information about an installed skill
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledSkill {
@@ -66,7 +96,7 @@ pub struct InstalledSkill {
     /// When the skill was installed
     pub installed_at: DateTime<Utc>,
 
-    /// Source URL for the skill (for remote skills added directly)
+    /// Source URL or absolute local path for the skill
     #[serde(default)]
     pub source_url: Option<String>,
 
@@ -77,6 +107,16 @@ pub struct InstalledSkill {
     /// Gist updated_at timestamp for tracking gist skill freshness (None for non-gist skills)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gist_updated_at: Option<String>,
+}
+
+impl InstalledSkill {
+    /// `tap remove --keep-skills` leaves only the installation's own source.
+    pub fn local_source_path(&self) -> Option<&Path> {
+        self.source_url
+            .as_deref()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+    }
 }
 
 /// Information about an externally-managed skill (not installed via skillshub)
@@ -342,6 +382,7 @@ mod tests {
     fn test_tap_info_serialize() {
         let tap = TapInfo {
             url: "https://github.com/user/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: false,
@@ -375,6 +416,7 @@ mod tests {
 
         let tap = TapInfo {
             url: "https://github.com/user/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: false,
@@ -430,6 +472,7 @@ mod tests {
 
         let tap = TapInfo {
             url: "https://github.com/owner/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: Some(chrono::Utc::now()),
             is_default: false,
@@ -494,12 +537,24 @@ mod tests {
         let tap: TapInfo = serde_json::from_str(json).unwrap();
         assert!(tap.branch.is_none());
         assert_eq!(tap.url, "https://github.com/user/repo");
+        assert!(!tap.is_gist());
+        assert!(!tap.is_local_git());
+    }
+
+    #[test]
+    fn test_tap_info_legacy_gist_source() {
+        let tap: TapInfo =
+            serde_json::from_str(r#"{"url":"https://gist.github.com/user","skills_path":"","updated_at":null}"#)
+                .unwrap();
+        assert!(tap.is_gist());
+        assert!(!tap.is_local_git());
     }
 
     #[test]
     fn test_tap_info_serialize_roundtrip_with_branch() {
         let tap = TapInfo {
             url: "https://github.com/owner/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: false,
@@ -519,6 +574,7 @@ mod tests {
     fn test_tap_info_branch_none_not_serialized() {
         let tap = TapInfo {
             url: "https://github.com/owner/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: false,

@@ -257,10 +257,7 @@ fn tap_install_new_preserves_unmanaged_destinations() {
     fixture.commit();
     let output = fixture.cli(&["tap", "update", TAP, "--install-new"]);
     assert!(
-        output.contains(&format!(
-            "{} already exists; move it aside before retrying",
-            dest.display()
-        )),
+        output.contains(&format!("Install directory already exists: {}.", dest.display())),
         "{output}"
     );
     assert!(
@@ -275,7 +272,10 @@ fn tap_install_new_preserves_unmanaged_destinations() {
     #[cfg(unix)]
     {
         assert!(
-            output.contains(&format!("{} already exists", dangling_link.display())),
+            output.contains(&format!(
+                "Install directory already exists: {}.",
+                dangling_link.display()
+            )),
             "{output}"
         );
         assert_eq!(fs::read_link(dangling_link).unwrap(), missing_target);

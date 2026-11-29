@@ -10,15 +10,18 @@ use tabled::{
 use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
-use super::git::{git_clone, pull_or_reclone, tap_clone_path};
+use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
-    discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, parse_github_url,
-    parse_star_list_url,
+    discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
+    parse_github_url, parse_star_list_url,
 };
-use super::models::{Database, SkillEntry, SkillId, TapInfo, TapRegistry};
+use super::models::{Database, SkillEntry, SkillId, TapInfo, TapRegistry, TapSourceKind};
 use super::skill::{install_new_from_tap, remove_installed_skill_files};
 use crate::commands::link_to_agents;
-use crate::paths::{get_skills_install_dir, get_tap_clone_dir, get_taps_clone_dir};
+use crate::paths::{
+    canonical_managed_root, check_local_managed_dir, get_skills_install_dir, get_skillshub_home, get_tap_clone_dir,
+    reject_managed_overlap,
+};
 use crate::skill::{parse_frontmatter, warn_invalid_frontmatter, warn_lenient_frontmatter};
 use crate::util::truncate_string;
 
@@ -29,7 +32,7 @@ const TAP_URL_MAX_LEN: usize = 50;
 pub struct TapRow {
     #[tabled(rename = "Name")]
     pub name: String,
-    #[tabled(rename = "URL")]
+    #[tabled(rename = "Source")]
     pub url: String,
     #[tabled(rename = "Skills")]
     pub skills_count: String,
@@ -40,12 +43,64 @@ pub struct TapRow {
 /// Add a new tap from a GitHub URL
 pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
     let github_url = parse_github_url(url)?;
-    let tap_name = github_url.tap_name();
+    let effective_branch = branch.or(github_url.branch.as_deref());
+    let kind = if is_gist_url(url) {
+        TapSourceKind::Gist
+    } else {
+        TapSourceKind::GitHub
+    };
+    add_tap_from_source(
+        &github_url.tap_name(),
+        github_url.base_url(),
+        kind,
+        effective_branch,
+        install,
+    )
+}
 
+/// Register a local Git repository without moving or using its working tree.
+pub(crate) fn add_local_tap(path: &Path, name: &str, branch: Option<&str>, install: bool) -> Result<()> {
+    if !is_valid_repo_id(name) {
+        anyhow::bail!("Invalid tap ID '{name}'. Use owner/repo with letters, numbers, '.', '_' or '-'.");
+    }
+    let source = path
+        .canonicalize()
+        .with_context(|| format!("Could not resolve local Git source {}", path.display()))?;
+    let managed = canonical_managed_root(&get_skillshub_home()?)?;
+    reject_managed_overlap(&source, &managed)?;
+    for git_dir in local_git_dirs(&source)? {
+        reject_managed_overlap(&git_dir, &managed)?;
+    }
+    check_local_managed_dir(&get_tap_clone_dir(name)?, &source)?;
+    check_local_managed_dir(&get_skills_install_dir()?.join(name), &source)?;
+    let source = source.to_str().context("Local Git source path must be valid UTF-8")?;
+
+    // The generic pre-command migration must not touch a rejected source.
+    if super::migration::needs_migration()? {
+        super::migration::migrate_old_installations()?;
+    }
+    add_tap_from_source(name, source.to_owned(), TapSourceKind::LocalGit, branch, install)
+}
+
+pub(crate) fn checked_tap_clone_dir(name: &str, tap: &TapInfo) -> Result<PathBuf> {
+    let clone_dir = get_tap_clone_dir(name)?;
+    if let Some(source) = tap.local_source_path() {
+        check_local_managed_dir(&clone_dir, source)?;
+    }
+    Ok(clone_dir)
+}
+
+fn add_tap_from_source(
+    tap_name: &str,
+    source: String,
+    kind: TapSourceKind,
+    branch: Option<&str>,
+    install: bool,
+) -> Result<()> {
     let mut db = db::init_db()?;
 
     // Check if tap already exists
-    if db.taps.contains_key(&tap_name) {
+    if db.taps.contains_key(tap_name) {
         anyhow::bail!(
             "Tap '{}' already exists. Use 'skillshub tap remove {}' first.",
             tap_name,
@@ -53,49 +108,64 @@ pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
         );
     }
 
-    let base_url = github_url.base_url();
-    println!("{} Adding tap '{}' from {}", "=>".green().bold(), tap_name, base_url);
+    println!("{} Adding tap '{}' from {}", "=>".green().bold(), tap_name, source);
 
-    // CLI --branch overrides URL-parsed branch; either is persisted in TapInfo
-    let effective_branch = branch.or(github_url.branch.as_deref());
-
-    // For gist URLs, use the API-based discovery (no local clone)
-    let registry = if is_gist_url(url) {
+    let registry = if kind == TapSourceKind::Gist {
         println!("  {} Discovering skills...", "○".yellow());
-        discover_skills_from_repo(&github_url, &tap_name)
-            .with_context(|| format!("Failed to discover skills from {}", base_url))?
+        discover_skills_from_repo(&parse_github_url(&source)?, tap_name)
+            .with_context(|| format!("Failed to discover skills from {}", source))?
     } else {
-        // Clone the repo locally and discover skills from the filesystem
-        let taps_dir = get_taps_clone_dir()?;
-        let clone_dir = tap_clone_path(&taps_dir, &tap_name);
-
-        if clone_dir.exists() {
+        let clone_dir = get_tap_clone_dir(tap_name)?;
+        if kind == TapSourceKind::LocalGit {
+            check_local_managed_dir(&clone_dir, Path::new(&source))?;
+        }
+        let parent = clone_dir.parent().context("Clone directory has no parent")?;
+        if clone_dir.try_exists()? {
+            if kind == TapSourceKind::LocalGit {
+                anyhow::bail!("Tap clone directory already exists: {}", clone_dir.display());
+            }
             std::fs::remove_dir_all(&clone_dir)?;
         }
-        if let Some(parent) = clone_dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        std::fs::create_dir_all(parent)?;
 
+        // Discover before placing a local clone in the cache. An invalid
+        // source or branch must not leave behind a destination that blocks re-add.
+        let staging = if kind == TapSourceKind::LocalGit {
+            Some(tempfile::tempdir_in(parent)?)
+        } else {
+            None
+        };
+        let staged_clone = staging.as_ref().map(|dir| dir.path().join("clone"));
+        let dest = staged_clone.as_deref().unwrap_or(&clone_dir);
         println!("  {} Cloning repository...", "○".yellow());
-        git_clone(&base_url, &clone_dir, effective_branch).with_context(|| format!("Failed to clone {}", base_url))?;
+        git_clone(&source, dest, branch).with_context(|| format!("Failed to clone {}", source))?;
 
         println!("  {} Discovering skills...", "○".yellow());
-        discover_skills_from_local(&clone_dir, &tap_name)
-            .with_context(|| format!("Failed to discover skills from {}", base_url))?
+        let registry = discover_skills_from_local(dest, tap_name)
+            .with_context(|| format!("Failed to discover skills from {}", source))?;
+        if let Some(staged_clone) = staged_clone {
+            std::fs::rename(staged_clone, clone_dir)?;
+        }
+        registry
     };
 
     let tap_info = TapInfo {
-        url: base_url.clone(),
+        url: source,
+        source_kind: Some(kind),
         skills_path: "skills".to_string(),
         updated_at: Some(Utc::now()),
         is_default: false,
-        cached_registry: Some(registry.clone()),
-        branch: effective_branch.map(|s| s.to_string()),
+        cached_registry: Some(registry),
+        branch: branch.map(str::to_owned),
     };
 
-    db::add_tap(&mut db, &tap_name, tap_info);
+    db::add_tap(&mut db, tap_name, tap_info);
     db::save_db(&db)?;
 
+    let registry = db.taps[tap_name]
+        .cached_registry
+        .as_ref()
+        .expect("registry was just saved");
     println!(
         "  {} Added tap '{}' with {} skills",
         "✓".green(),
@@ -118,7 +188,7 @@ pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
     // Install all skills if requested
     if install && !registry.skills.is_empty() {
         println!();
-        super::skill::install_all_from_tap(&tap_name)?;
+        super::skill::install_all_from_tap(tap_name)?;
     }
 
     Ok(())
@@ -135,6 +205,13 @@ pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
     if tap.is_default {
         anyhow::bail!("Cannot remove the default tap '{}'", name);
     }
+
+    // Check the cache path before removing skills or changing the database.
+    let clone_dir = if tap.is_gist() {
+        None
+    } else {
+        Some(checked_tap_clone_dir(name, tap)?)
+    };
 
     // Handle installed skills from this tap
     let installed_from_tap = db::get_skills_from_tap(&db, name);
@@ -171,8 +248,7 @@ pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
     db::save_db(&db)?;
 
     // Clean up local clone directory
-    if let Ok(taps_dir) = get_taps_clone_dir() {
-        let clone_dir = tap_clone_path(&taps_dir, name);
+    if let Some(clone_dir) = clone_dir {
         if clone_dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&clone_dir) {
                 eprintln!("  {} Failed to remove clone directory: {}", "!".yellow(), e);
@@ -306,7 +382,7 @@ pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<
         let tap = db.taps.get_mut(&tap_name).unwrap();
 
         // Skip synthetic gist taps — they have no backing repository to update from
-        if tap.url.contains("gist.github.com") {
+        if tap.is_gist() {
             let count = count_installed_skills(&db, &tap_name);
             println!("  {} {} ({} skills, gist)", "✓".green(), tap_name, count);
             continue;
@@ -417,7 +493,7 @@ struct TapUpdateResult {
 /// Ensure a fresh clone of the tap exists at its configured branch, cloning
 /// if there is no local copy yet and pulling otherwise.
 pub(super) fn ensure_fresh_clone(name: &str, tap: &TapInfo) -> Result<PathBuf> {
-    let clone_dir = get_tap_clone_dir(name)?;
+    let clone_dir = checked_tap_clone_dir(name, tap)?;
     if clone_dir.try_exists()? {
         pull_or_reclone(&clone_dir, &tap.url, tap.branch.as_deref())
             .with_context(|| format!("Failed to pull updates for {}", name))?;
@@ -858,6 +934,7 @@ mod tests {
     fn make_tap_info(is_default: bool, skill_names: &[&str]) -> TapInfo {
         TapInfo {
             url: "https://github.com/test/tap".to_string(),
+            source_kind: None,
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default,

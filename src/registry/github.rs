@@ -438,7 +438,7 @@ pub fn parse_github_url(url: &str) -> Result<GitHubUrl> {
 /// Check if a string looks like a valid owner/repo identifier
 /// Valid: "owner/repo", "my-org/my-repo", "user123/repo_name"
 /// Invalid: "https://...", "gitlab.com/...", "just-one-part"
-fn is_valid_repo_id(s: &str) -> bool {
+pub(super) fn is_valid_repo_id(s: &str) -> bool {
     let parts: Vec<&str> = s.split('/').collect();
 
     // Must have exactly 2 parts for owner/repo

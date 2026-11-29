@@ -11,6 +11,8 @@ Global external discovery reads `~/.agents/skills` and agent directories. `exter
 
 Crush (`.crush`) uses a platform-specific user directory. Discover it separately from the home-relative agent paths used by project scans. Do not use Claude, project `.crush` directories, or `CRUSH_SKILLS_DIR` as substitutes. See [Supported agents](docs/architecture.md#supported-agents).
 
+`tap add --local <DIR> --name <owner/repo>` saves an absolute source path and uses a separate managed clone. Local taps read commits from the selected branch, never uncommitted worktree edits. See [Git-based taps](docs/git-based-taps.md#local-git-sources).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)
@@ -35,6 +37,7 @@ cargo run -- list        # Run directly
 ```bash
 cargo run -- tap list
 cargo run -- tap add owner/repo --branch dev
+cargo run -- tap add --local /path/to/skills-repo --name local/my-skills --branch dev --install
 cargo run -- list
 cargo run -- install EYH0602/skillshub/using-skillshub
 cargo run -- update --prune
