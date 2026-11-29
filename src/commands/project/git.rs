@@ -127,7 +127,7 @@ fn copy_tree(repo: &Path, entries: &str, dest: &Path) -> Result<()> {
                     let copied = io::copy(&mut output.by_ref().take(size), &mut file)?;
                     let mut separator = [0];
                     output.read_exact(&mut separator)?;
-                    ensure!(copied == size && separator == [b'\n'], "Invalid Git blob contents");
+                    ensure!(copied == size && separator == *b"\n", "Invalid Git blob contents");
                     has_skill_file |= path == "SKILL.md";
                 }
                 _ => bail!("Unsupported Git tree entry {mode} at {path:?}"),
