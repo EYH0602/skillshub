@@ -5,10 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.1] - 2026-11-28
+## [1.6.0] - 2026-11-28
 
 ### Added
 
+- `skillshub agents` detects Crush, and `skillshub link` links skills into its user-level skills directory. ([#86](https://github.com/EYH0602/skillshub/pull/86))
+- `skillshub tap update <tap> --install-new` installs only skills added since the previous registry refresh. It leaves older, uninstalled skills alone. ([#87](https://github.com/EYH0602/skillshub/pull/87))
+- `skillshub project sync` installs the Git revisions pinned in a project's `skillshub.yaml` into `.agents/skills`. `skillshub project list` shows the project's managed skills. Neither command changes global installations. ([#88](https://github.com/EYH0602/skillshub/pull/88))
+- `skillshub tap add --local <dir> --name <owner/repo>` uses a local Git repository as a tap. It reads committed skills without changing the source repository. ([#89](https://github.com/EYH0602/skillshub/pull/89))
 - `external scan` and `link` discover global Vercel Skills installs in `~/.agents/skills`. `external scan --project <DIR>` reports project installs without linking them globally.
 
 ### Fixed
@@ -288,6 +292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Anthropic skills as the default tap.
 - Basic table-formatted output for skill listings.
 
+[1.6.0]: https://github.com/EYH0602/skillshub/compare/v1.4.1...v1.6.0
 [1.0.0]: https://github.com/EYH0602/skillshub/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/EYH0602/skillshub/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/EYH0602/skillshub/compare/0.1.10...v0.2.0
