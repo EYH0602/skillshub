@@ -123,10 +123,19 @@ pub enum Shell {
 
 #[derive(Subcommand)]
 pub enum TapCommands {
-    /// Add a new tap from a GitHub repository
+    /// Add a new tap from GitHub or a local Git repository
+    #[command(group(clap::ArgGroup::new("source").required(true).args(["url", "local"])))]
     Add {
         /// Repository ID or URL (e.g., owner/repo or https://github.com/owner/repo)
-        url: String,
+        url: Option<String>,
+
+        /// Path to a local Git repository
+        #[arg(long, requires = "name")]
+        local: Option<PathBuf>,
+
+        /// Unused tap ID in owner/repo format (required with --local)
+        #[arg(long, requires = "local", conflicts_with = "url")]
+        name: Option<String>,
 
         /// Install all skills from the tap after adding
         #[arg(short, long)]
@@ -204,4 +213,29 @@ pub enum CleanCommands {
         #[arg(long)]
         confirm: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_add_github_keeps_positional_source_and_options() {
+        let cli = Cli::try_parse_from(["skillshub", "tap", "add", "owner/repo", "-b", "dev", "-i"]).unwrap();
+        let Commands::Tap(TapCommands::Add {
+            url,
+            local,
+            name,
+            branch,
+            install,
+        }) = cli.command
+        else {
+            panic!("expected tap add");
+        };
+        assert_eq!(url.as_deref(), Some("owner/repo"));
+        assert!(local.is_none());
+        assert!(name.is_none());
+        assert_eq!(branch.as_deref(), Some("dev"));
+        assert!(install);
+    }
 }

@@ -28,6 +28,14 @@ update (skill)
   → copy updated files
 ```
 
+## Local Git sources
+
+`tap add --local <DIR> --name <owner/repo>` resolves the directory to an absolute path before storing it. `db.json` stores that path in `url` and marks it with `source_kind: "local_git"`. Older tap entries without `source_kind` still load; only those entries use the URL to distinguish a gist from a GitHub repository.
+
+Skillshub creates a separate shallow clone under `~/.skillshub/taps/<owner>/<repo>/` using Git's file transport. `--branch` selects the source branch and `--install` installs the discovered skills. The clone reads commits, so staged changes and other uncommitted edits in the source worktree are invisible. Refreshes and prune checks use the same clone without contacting GitHub. If fetching or scanning fails, Skillshub keeps the installed skills.
+
+The source repository and its Git metadata must be separate from the resolved managed storage. `~/.skillshub` can be a symlink to another location, but local taps reject symlinks below that root and leave untracked install directories alone. Removing the tap deletes only its managed clone and, by default, its installed copies.
+
 ### Directory Layout
 
 ```

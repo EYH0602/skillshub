@@ -124,6 +124,9 @@ skillshub tap add anthropics/skills --install
 # Add a tap from a specific branch
 skillshub tap add user/repo --branch dev
 
+# Add skills from a Git repository on your computer
+skillshub tap add --local "/path/to/my skills" --name local/my-skills --branch dev --install
+
 # Update tap registries (re-discover skills)
 skillshub tap update                        # Update all taps
 skillshub tap update anthropics/skills      # Update specific tap
@@ -138,6 +141,10 @@ skillshub tap remove vercel-labs/agent-skills
 # Remove a tap but keep its installed skills
 skillshub tap remove vercel-labs/agent-skills --keep-skills
 ```
+
+For a local tap, use an unused `owner/repo` ID. Skillshub stores the repository's absolute path and clones it into its own cache. It sees only commits on the selected branch (or the repository's default branch if you omit `--branch`), not staged or uncommitted edits. Use `skillshub tap update local/my-skills` to refresh the list of skills and `skillshub update local/my-skills/<skill>` to update an installed copy. Removing the tap leaves the source repository alone.
+
+If a local tap skill's install folder already exists and Skillshub does not track it, move that folder before installing.
 
 If a skill disappears from its tap, a plain update leaves the installed copy and its links in place. Use `--prune` to uninstall it. Skillshub also tries to remove matching agent symlinks. See [Pruning Orphaned Skills](docs/prune-orphaned-skills.md#behavior).
 

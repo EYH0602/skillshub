@@ -5,7 +5,7 @@ use std::fs;
 
 use super::db::{self, DEFAULT_TAP_NAME};
 use super::models::InstalledSkill;
-use crate::paths::get_skills_install_dir;
+use crate::paths::{get_skills_install_dir, reject_managed_overlap};
 use crate::skill::discover_skills;
 
 /// Migrate old-style installations to the new registry format
@@ -38,6 +38,19 @@ pub fn migrate_old_installations() -> Result<()> {
     );
 
     let mut db = db::init_db()?;
+    // Migration can follow a relocated skills directory for older installs,
+    // but must not mistake a configured local repository for that directory.
+    let mut local_sources = db
+        .taps
+        .values()
+        .filter_map(|tap| tap.local_source_path())
+        .chain(db.installed.values().filter_map(InstalledSkill::local_source_path));
+    if let Some(first) = local_sources.next() {
+        let resolved = install_dir.canonicalize()?;
+        for source in std::iter::once(first).chain(local_sources) {
+            reject_managed_overlap(source, &resolved)?;
+        }
+    }
 
     // Create the new tap directory
     let new_tap_dir = install_dir.join(DEFAULT_TAP_NAME);

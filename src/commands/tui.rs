@@ -555,6 +555,7 @@ mod tests {
             tap.to_string(),
             TapInfo {
                 url: format!("https://github.com/{}", tap),
+                source_kind: None,
                 skills_path: "skills".to_string(),
                 updated_at: None,
                 is_default: false,

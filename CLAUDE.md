@@ -9,6 +9,8 @@ For architecture, CLI reference, supported agents, and skill/tap formats, see `d
 
 Global external discovery reads `~/.agents/skills` and agent directories. `external scan --project <DIR>` only reports project skills; it must not open or migrate the global database. See [External skill discovery](docs/external-skill-discovery.md).
 
+`tap add --local <DIR> --name <owner/repo>` saves an absolute source path and uses a separate managed clone. Local taps read commits from the selected branch, never uncommitted worktree edits. See [Git-based taps](docs/git-based-taps.md#local-git-sources).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)
@@ -33,6 +35,7 @@ cargo run -- list        # Run directly
 ```bash
 cargo run -- tap list
 cargo run -- tap add owner/repo --branch dev
+cargo run -- tap add --local /path/to/skills-repo --name local/my-skills --branch dev --install
 cargo run -- list
 cargo run -- install EYH0602/skillshub/using-skillshub
 cargo run -- update --prune

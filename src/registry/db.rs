@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
 
-use super::models::{Database, ExternalSkill, InstalledSkill, TapInfo};
+use super::models::{Database, ExternalSkill, InstalledSkill, TapInfo, TapSourceKind};
 use crate::paths::get_skillshub_home;
 
 /// Default tap name for bundled skills (owner/repo format)
@@ -111,6 +111,7 @@ fn default_taps() -> Vec<(&'static str, TapInfo)> {
         DEFAULT_TAP_NAME,
         TapInfo {
             url: DEFAULT_TAP_URL.to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: true,
@@ -274,6 +275,7 @@ mod tests {
 
         let tap = TapInfo {
             url: "https://github.com/user/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default: false,
@@ -362,6 +364,7 @@ mod tests {
     fn make_tap(is_default: bool) -> TapInfo {
         TapInfo {
             url: "https://github.com/user/repo".to_string(),
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default,

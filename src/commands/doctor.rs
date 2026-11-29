@@ -24,10 +24,17 @@ pub fn run_doctor() -> Result<usize> {
     // 2. Clone health -- for each tap, verify clone dir
     let db = db::load_db()?;
     for (name, tap) in &db.taps {
-        if tap.url.contains("gist.github.com") || tap.is_default {
+        if tap.is_gist() || tap.is_default {
             continue;
         }
-        let clone_dir = crate::paths::get_tap_clone_dir(name)?;
+        let clone_dir = match crate::registry::tap::checked_tap_clone_dir(name, tap) {
+            Ok(dir) => dir,
+            Err(e) => {
+                println!("  {} tap '{}': {}", "\u{2717}".red(), name, e);
+                issues += 1;
+                continue;
+            }
+        };
         if !clone_dir.exists() {
             println!("  {} tap '{}': clone directory missing", "\u{2717}".red(), name);
             issues += 1;
@@ -61,6 +68,16 @@ pub fn run_doctor() -> Result<usize> {
         };
 
         let skill_dir = install_dir.join(&tap).join(&skill);
+        if let Some(source) = db::get_tap(&db, &tap)
+            .and_then(|info| info.local_source_path())
+            .or_else(|| installed.local_source_path())
+        {
+            if let Err(e) = crate::paths::check_local_managed_dir(&skill_dir, source) {
+                println!("  {} skill '{}': {}", "\u{2717}".red(), full_name, e);
+                issues += 1;
+                continue;
+            }
+        }
         if !skill_dir.join("SKILL.md").exists() {
             println!("  {} skill '{}': SKILL.md missing", "\u{2717}".red(), full_name);
             issues += 1;
@@ -208,6 +225,7 @@ mod tests {
             "owner/repo".to_string(),
             TapInfo {
                 url: "https://github.com/owner/repo".to_string(),
+                source_kind: None,
                 skills_path: "skills".to_string(),
                 updated_at: None,
                 is_default: false,
@@ -240,6 +258,7 @@ mod tests {
             "owner/repo".to_string(),
             TapInfo {
                 url: "https://github.com/owner/repo".to_string(),
+                source_kind: None,
                 skills_path: "skills".to_string(),
                 updated_at: None,
                 is_default: false,

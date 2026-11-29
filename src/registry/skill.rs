@@ -12,10 +12,10 @@ use tabled::{
 use super::db::{self, DEFAULT_TAP_NAME};
 use super::git::{ensure_clone, git_head_sha};
 use super::github::{discover_skills_from_gist, fetch_gist, is_gist_url, parse_gist_url, parse_github_url};
-use super::models::{Database, InstalledSkill, SkillId};
-use super::tap::{get_tap_registry, refresh_git_tap};
+use super::models::{Database, InstalledSkill, SkillId, TapInfo, TapSourceKind};
+use super::tap::{checked_tap_clone_dir, get_tap_registry, refresh_git_tap};
 use crate::commands::link_to_agents;
-use crate::paths::{get_embedded_skills_dir, get_skills_install_dir, get_tap_clone_dir};
+use crate::paths::{check_local_managed_dir, get_embedded_skills_dir, get_skills_install_dir, get_tap_clone_dir};
 use crate::skill::{discover_skills, has_references_dir, has_scripts_dir, parse_skill_metadata};
 use crate::util::{copy_dir_contents, truncate_string};
 
@@ -116,7 +116,9 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
     println!("{} Installing '{}'", "=>".green().bold(), skill_id.full_name());
 
     let dest = install_dir.join(&skill_id.tap).join(&skill_id.skill);
-    std::fs::create_dir_all(&dest)?;
+    if let Some(source) = tap.local_source_path() {
+        check_local_managed_dir(&dest, source)?;
+    }
 
     // For the default (bundled) tap, install from local bundled skills directory.
     let commit = if tap.is_default || skill_id.tap == DEFAULT_TAP_NAME {
@@ -129,12 +131,12 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         install_from_local(&skill_id.skill, &dest)?;
         println!("  {} Installed from bundled skills (no network required)", "✓".green());
         None // local install has no remote commit SHA
-    } else if requested_commit.is_some() && !is_gist_url(&tap.url) {
+    } else if requested_commit.is_some() && !tap.is_gist() {
         // Pinned @commit is not supported for git-based taps
         anyhow::bail!("Pinned commits are not supported for git-based taps.");
     } else {
         // Install from local tap clone (no API fallback)
-        let commit = install_from_clone(&skill_id.tap, &tap.url, &skill_entry.path, &dest, tap.branch.as_deref())?;
+        let commit = install_from_clone(&skill_id.tap, &tap, &skill_entry.path, &dest)?;
         println!("  {} Installed from local tap clone", "✓".green());
         commit
     };
@@ -190,6 +192,9 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
     let full_name = format!("{}/{}", tap_name, skill_name);
 
     let mut db = db::init_db()?;
+    if db::get_tap(&db, &tap_name).is_some_and(TapInfo::is_local_git) {
+        anyhow::bail!("Tap '{tap_name}' is already configured as a local Git tap.");
+    }
     let install_dir = get_skills_install_dir()?;
 
     // Check if already installed
@@ -245,8 +250,9 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
     // Populate cached_registry so `update` works without manual `tap update`
     if db::get_tap(&db, &tap_name).is_none() {
         let registry = super::tap::discover_skills_from_local(&clone_dir, &tap_name).ok(); // Non-fatal: registry cache is a convenience
-        let tap_info = super::models::TapInfo {
+        let tap_info = TapInfo {
             url: base_url,
+            source_kind: Some(TapSourceKind::GitHub),
             skills_path: "skills".to_string(),
             updated_at: Some(Utc::now()),
             is_default: false,
@@ -306,11 +312,15 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
     let mut db = db::init_db()?;
     let install_dir = get_skills_install_dir()?;
     let tap_name = format!("{}/gists", owner);
+    if db::get_tap(&db, &tap_name).is_some_and(TapInfo::is_local_git) {
+        anyhow::bail!("Tap '{tap_name}' is already configured as a local Git tap.");
+    }
 
     // Create synthetic tap if needed
     if db::get_tap(&db, &tap_name).is_none() {
-        let tap_info = super::models::TapInfo {
+        let tap_info = TapInfo {
             url: format!("https://gist.github.com/{}", owner),
+            source_kind: Some(TapSourceKind::Gist),
             skills_path: String::new(),
             updated_at: Some(Utc::now()),
             is_default: false,
@@ -395,20 +405,14 @@ fn install_from_local(skill_name: &str, dest: &std::path::Path) -> Result<()> {
 /// Ensures the clone exists (cloning if necessary), validates path containment,
 /// and copies with cleanup on failure.
 /// Returns the HEAD commit SHA of the clone.
-fn install_from_clone(
-    tap_name: &str,
-    tap_url: &str,
-    skill_path: &str,
-    dest: &std::path::Path,
-    branch: Option<&str>,
-) -> Result<Option<String>> {
-    let clone_dir = get_tap_clone_dir(tap_name)?;
-    ensure_clone(&clone_dir, tap_url, branch)?;
-    copy_skill_from_clone(&clone_dir, skill_path, dest)?;
+fn install_from_clone(tap_name: &str, tap: &TapInfo, skill_path: &str, dest: &Path) -> Result<Option<String>> {
+    let clone_dir = checked_tap_clone_dir(tap_name, tap)?;
+    ensure_clone(&clone_dir, &tap.url, tap.branch.as_deref())?;
+    copy_skill_from_clone(&clone_dir, skill_path, dest, !tap.is_local_git())?;
     Ok(git_head_sha(&clone_dir).ok())
 }
 
-fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path) -> Result<()> {
+fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path, replace_existing: bool) -> Result<()> {
     let source = clone_dir.join(skill_path);
 
     // Path containment check
@@ -423,11 +427,20 @@ fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path) -> Res
         anyhow::bail!("No SKILL.md found in '{}'", skill_path);
     }
 
-    // Clean destination and copy with cleanup on failure
-    if dest.exists() {
+    if replace_existing && dest.exists() {
         std::fs::remove_dir_all(dest)?;
     }
-    std::fs::create_dir_all(dest)?;
+    let parent = dest.parent().context("Skill directory has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    if let Err(err) = std::fs::create_dir(dest) {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::bail!(
+                "Install directory already exists: {}. Move it before installing.",
+                dest.display()
+            );
+        }
+        return Err(err).with_context(|| format!("Failed to create {}", dest.display()));
+    }
     if let Err(e) = copy_dir_contents(&source, dest) {
         // Clean up partial copy before propagating error
         let _ = std::fs::remove_dir_all(dest);
@@ -494,6 +507,13 @@ pub(crate) fn remove_installed_skills_batch(
 /// just-removed entry from its stale in-memory copy.
 pub(crate) fn remove_installed_skill_files(db: &mut Database, install_dir: &Path, skill_id: &SkillId) -> Result<()> {
     let skill_path = install_dir.join(&skill_id.tap).join(&skill_id.skill);
+    let full_name = skill_id.full_name();
+    let local_source = db::get_tap(db, &skill_id.tap)
+        .and_then(TapInfo::local_source_path)
+        .or_else(|| db::get_installed_skill(db, &full_name).and_then(InstalledSkill::local_source_path));
+    if let Some(source) = local_source {
+        check_local_managed_dir(&skill_path, source)?;
+    }
 
     // Remove the files first; agent symlinks come after, so a failed removal
     // doesn't strip links from a skill that is still installed.
@@ -510,7 +530,7 @@ pub(crate) fn remove_installed_skill_files(db: &mut Database, install_dir: &Path
     // Remove agent symlinks too, so uninstall doesn't leave dangling links behind.
     remove_agent_symlinks(skill_id, install_dir);
 
-    db::remove_installed_skill(db, &skill_id.full_name());
+    db::remove_installed_skill(db, &full_name);
 
     Ok(())
 }
@@ -722,7 +742,7 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
         };
 
         // Gist installs must be checked against their source, not the tap cache.
-        if is_gist_url(&tap.url) {
+        if tap.is_gist() {
             println!("  {} {} (unexpected state for gist skill)", "✗".red(), skill_name);
             continue;
         }
@@ -755,7 +775,13 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
         }
 
         let dest = install_dir.join(&installed.tap).join(&installed.skill);
-        match copy_skill_from_clone(clone_dir, skill_path, &dest) {
+        let result = if let Some(source) = tap.local_source_path() {
+            check_local_managed_dir(&dest, source)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| copy_skill_from_clone(clone_dir, skill_path, &dest, true));
+        match result {
             Ok(()) => {
                 let old_commit = installed.commit.as_deref().unwrap_or("unknown");
                 if let Some(skill) = db.installed.get_mut(&skill_name) {
@@ -1211,7 +1237,7 @@ pub fn install_all_from_tap(tap_name: &str) -> Result<()> {
 fn install_all_from_tap_internal(db: &super::models::Database, tap_name: &str) -> Result<usize> {
     // Skip gist taps — their skills are installed at add-time and have no registry
     if let Some(tap) = db::get_tap(db, tap_name) {
-        if tap.url.contains("gist.github.com") {
+        if tap.is_gist() {
             let count = db::get_skills_from_tap(db, tap_name).len();
             println!("  {} {} ({} skills, gist — skipped)", "○".yellow(), tap_name, count);
             return Ok(0);
@@ -1539,7 +1565,7 @@ mod tests {
 
     #[test]
     fn test_install_all_from_tap_internal_skips_gist_taps() {
-        use super::super::models::{Database, TapInfo};
+        use super::super::models::Database;
         use std::collections::HashMap;
 
         let mut taps = HashMap::new();
@@ -1547,6 +1573,7 @@ mod tests {
             "garrytan/gists".to_string(),
             TapInfo {
                 url: "https://gist.github.com/garrytan".to_string(),
+                source_kind: None,
                 skills_path: String::new(),
                 updated_at: None,
                 is_default: false,

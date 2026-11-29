@@ -386,6 +386,7 @@ mod tests {
     fn tap_info(url: &str, is_default: bool) -> TapInfo {
         TapInfo {
             url: url.to_string(),
+            source_kind: None,
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default,
