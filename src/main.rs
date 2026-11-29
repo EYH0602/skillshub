@@ -13,7 +13,7 @@ use clap_complete::{generate, Shell as ClapShell};
 use cli::{CleanCommands, Cli, Commands, ExternalCommands, Shell, TapCommands};
 use commands::{
     clean_all, clean_cache, clean_links, external_forget, external_list, external_scan, external_scan_project,
-    link_to_agents, run_tui, show_agents,
+    link_to_agents, run_project, run_tui, show_agents,
 };
 use registry::{
     add_skill_from_url, add_tap, import_star_list, install_all, install_all_from_tap, install_skill, list_skills,
@@ -41,8 +41,8 @@ fn main() -> Result<()> {
         return registry::tap::add_local_tap(path, name, branch.as_deref(), *install);
     }
 
-    // Auto-migrate old installations on first run (except for migrate command itself)
-    if !matches!(cli.command, Commands::Migrate) && needs_migration()? {
+    // Project commands never open or migrate the global installation database.
+    if !matches!(cli.command, Commands::Migrate | Commands::Project(_)) && needs_migration()? {
         migrate_old_installations()?;
     }
 
@@ -83,6 +83,7 @@ fn main() -> Result<()> {
             } => update_tap(name.as_deref(), prune, install_new)?,
             TapCommands::InstallAll { name } => install_all_from_tap(&name)?,
         },
+        Commands::Project(project_cmd) => run_project(project_cmd)?,
         Commands::External(ext_cmd) => match ext_cmd {
             ExternalCommands::List => external_list()?,
             ExternalCommands::Scan { .. } => external_scan()?,

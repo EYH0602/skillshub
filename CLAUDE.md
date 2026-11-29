@@ -13,6 +13,8 @@ Crush (`.crush`) uses a platform-specific user directory. Discover it separately
 
 `tap add --local <DIR> --name <owner/repo>` saves an absolute source path and uses a separate managed clone. Local taps read commits from the selected branch, never uncommitted worktree edits. See [Git-based taps](docs/git-based-taps.md#local-git-sources).
 
+`project sync` installs pins from the Git repository root's `skillshub.yaml` into `.agents/skills`. `project list` reports only installed skills this project manages. Both bypass global migration and never link to agents. See [Project skills](docs/project-skills.md).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)
@@ -50,6 +52,7 @@ cargo run -- agents
 cargo run -- external list
 cargo run -- external scan
 cargo run -- external scan --project .
+cargo run -- project list
 cargo run -- doctor
 cargo run -- tui
 cargo run -- completions bash
