@@ -351,27 +351,37 @@ fn test_external_skill_naming_convention() {
 #[test]
 #[serial]
 #[cfg(unix)]
-fn test_broken_sync_link_detection() {
-    let mut env = TestEnv::new();
-    env.configure_env();
+fn link_continues_past_dangling_external_symlink() {
+    let env = TestEnv::new();
+    let link = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skillshub"))
+            .env("SKILLSHUB_TEST_HOME", &env.home_dir)
+            .current_dir(&env.home_dir)
+            .arg("link")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
 
     let claude_skills = env.create_agent_with_skills(".claude", "skills");
     let codex_skills = env.create_agent_with_skills(".codex", "skills");
 
-    // Create external skill in claude
-    let ext_skill = env.create_external_skill(&claude_skills, "temp-skill", &skill_md("temp-skill", "Temporary"));
+    let stale_source = env.create_external_skill(&claude_skills, "stale-skill", &skill_md("stale-skill", "Stale"));
+    link();
+    let stale_link = codex_skills.join("stale-skill");
+    let original_target = fs::read_link(&stale_link).unwrap();
+    fs::remove_dir_all(&stale_source).unwrap();
 
-    // Sync to codex
-    let sync_link = codex_skills.join("temp-skill");
-    std::os::unix::fs::symlink(&ext_skill, &sync_link).unwrap();
+    // OpenCode comes after Codex: a failed sync would prevent it from receiving the live skill.
+    let opencode_skills = env.create_agent_with_skills(".opencode", "skills");
+    let live_doc = skill_md("live-skill", "Still available");
+    env.create_external_skill(&claude_skills, "live-skill", &live_doc);
 
-    // Now "remove" the source (simulating user deleted the external skill)
-    fs::remove_dir_all(&ext_skill).unwrap();
+    link();
 
-    // The sync link is now broken
-    assert!(!ext_skill.exists());
-    assert!(env.is_symlink(&sync_link)); // Still a symlink
-                                         // But following it would fail - the target doesn't exist
-    let target = fs::read_link(&sync_link).unwrap();
-    assert!(!target.exists());
+    assert_eq!(fs::read_link(stale_link).unwrap(), original_target);
+    assert_eq!(
+        fs::read_to_string(opencode_skills.join("live-skill/SKILL.md")).unwrap(),
+        live_doc
+    );
 }
