@@ -12,6 +12,7 @@ Install skills once and link them to every detected agent so all of your agents 
 - **One install, many agents**: A single skills registry in `~/.skillshub/skills`
 - **One command to sync**: `skillshub link` wires skills into all detected agents
 - **Version tracking**: Track which commit each skill was installed from
+- **Reproducible project skills**: Commit a list of pinned skills for your Git repository
 - **Clear skill format**: Each skill lives in its own folder with `SKILL.md` metadata
 
 ## Installation
@@ -101,6 +102,29 @@ skillshub tui
 # Install all skills from the default taps
 skillshub install-all
 ```
+
+### Project Skills
+
+To share a pinned skill set with teammates, add `skillshub.yaml` at your Git repository root and commit it:
+
+```yaml
+skills:
+  - name: using-skillshub
+    source: https://github.com/EYH0602/skillshub.git
+    directory: skills/using-skillshub
+    revision: "993e8cc3b97b89a389b9e84df6204a91f654b2d1"
+```
+
+Run either command from the root or a subdirectory:
+
+```bash
+skillshub project sync   # Install the pinned files in .agents/skills/<name>
+skillshub project list   # List installed skills managed by Skillshub in this project
+```
+
+To remove a managed skill, delete its entry and sync again. Use `skills: []` to remove all managed project skills. Sync refuses to replace manually managed skills. If any pin is unavailable, sync leaves previous installs intact. These commands leave global skills, links, and other projects alone.
+
+Only `.agents/skills` is managed. There is no automatic sync or per-agent linking. See [Project skills](docs/project-skills.md) for supported Git sources and how to keep generated files out of version control.
 
 ### Tap Management (Optional)
 

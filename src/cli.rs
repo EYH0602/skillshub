@@ -79,6 +79,10 @@ pub enum Commands {
     #[command(subcommand)]
     Tap(TapCommands),
 
+    /// Install and list pinned skills for the current Git project
+    #[command(subcommand)]
+    Project(ProjectCommands),
+
     /// Manage external skills (discovered from other sources)
     #[command(subcommand)]
     External(ExternalCommands),
@@ -165,6 +169,14 @@ pub enum TapCommands {
         /// Name of the tap to install from (e.g., EYH0602/skillshub)
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ProjectCommands {
+    /// Install pinned skills from the repository-root skillshub.yaml
+    Sync,
+    /// List installed skills managed by Skillshub in this project
+    List,
 }
 
 #[derive(Subcommand)]

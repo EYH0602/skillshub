@@ -24,6 +24,15 @@ skillshub install-all                       # Install all from all added taps
 
 `prune` only removes; it never updates or installs anything else. It checks each source that still has installed skills — refreshing the tap's clone or fetching the gist — and uninstalls a skill only when the source confirms it is gone. Sources it cannot verify (failed pull, fetch, or scan) keep their skills, skills from removed taps (`tap remove --keep-skills`) are always kept, and any failed check or removal makes the command exit nonzero. Use it when cleanup is the only goal; see [Pruning Orphaned Skills](prune-orphaned-skills.md#behavior) and [Prune Command](prune-command.md).
 
+## Project Skills
+
+```bash
+skillshub project sync                      # Apply the repository-root skillshub.yaml
+skillshub project list                      # List installed project skills managed by Skillshub
+```
+
+Run either command inside a Git working tree. Sync installs into `.agents/skills`, replaces or removes only Skillshub-owned entries, and leaves the global installation untouched. See [Project skills](project-skills.md) for the manifest and ownership rules.
+
 ## Interactive TUI
 ```bash
 skillshub tui                               # Interactive, tap-centric skill manager

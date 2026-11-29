@@ -9,6 +9,8 @@ For architecture, CLI reference, supported agents, and skill/tap formats, see `d
 
 Global external discovery reads `~/.agents/skills` and agent directories. `external scan --project <DIR>` only reports project skills; it must not open or migrate the global database. See [External skill discovery](docs/external-skill-discovery.md).
 
+`project sync` installs pins from the Git repository root's `skillshub.yaml` into `.agents/skills`. `project list` reports only installed skills this project manages. Both bypass global migration and never link to agents. See [Project skills](docs/project-skills.md).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)
@@ -44,6 +46,7 @@ cargo run -- agents
 cargo run -- external list
 cargo run -- external scan
 cargo run -- external scan --project .
+cargo run -- project list
 cargo run -- doctor
 cargo run -- tui
 cargo run -- completions bash
