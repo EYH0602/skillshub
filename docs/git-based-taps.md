@@ -17,6 +17,7 @@ tap add owner/repo
 tap update
   → git pull --ff-only (or delete + re-clone on failure)
   → re-discover skills from local clone
+  → compare with the previous cached registry and save the refreshed registry
 
 install owner/repo/skill
   → ensure_clone (verify clone health, re-clone if needed)
@@ -46,6 +47,12 @@ update (skill)
             └── skill-name/
                 └── SKILL.md
 ```
+
+### How does a refresh decide which skills to install?
+
+`tap update <tap> --install-new` uses the added names from the registry comparison, checks them against the installed records, and copies the remaining skills from the clone just scanned. A cache with no skills is a valid baseline; an absent cache is not. A failed refresh leaves the cache and installed skills alone. Gist taps have no Git clone to refresh and are skipped.
+
+`--prune` checks installed skill names against the full refreshed registry, independent of the comparison that supplies new installs. The refresh, copies, and removals update the same database before it is saved. After saving, the command links once if any installs succeeded. A failed copy still advances the cache, so retry it with `skillshub install <tap>/<skill>`. For the default tap, that command prefers bundled files when present and uses the Git clone for skills found only upstream.
 
 ## Key Components
 
@@ -83,7 +90,7 @@ Diagnostic checks: git health, clone integrity, installed skill files, orphan cl
 
 - Gist skill discovery and installation (`discover_skills_from_gist`, `fetch_gist`)
 - Star list imports (`fetch_star_list_repos` via GraphQL)
-- Gist tap discovery in `add_tap` and `update_single_tap` (`discover_skills_from_repo`)
+- Gist tap discovery in `add_tap` (`discover_skills_from_repo`)
 
 ## Dependencies
 
