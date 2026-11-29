@@ -10,14 +10,18 @@ use tabled::{
 use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
-use super::git::{git_clone, pull_or_reclone, tap_clone_path};
+use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
-    discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, parse_github_url,
-    parse_star_list_url,
+    discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
+    parse_github_url, parse_star_list_url,
 };
-use super::models::{Database, SkillEntry, SkillId, TapInfo, TapRegistry};
-use super::skill::remove_installed_skill_files;
-use crate::paths::{get_skills_install_dir, get_tap_clone_dir, get_taps_clone_dir};
+use super::models::{Database, SkillEntry, SkillId, TapInfo, TapRegistry, TapSourceKind};
+use super::skill::{install_new_from_tap, remove_installed_skill_files};
+use crate::commands::link_to_agents;
+use crate::paths::{
+    canonical_managed_root, check_local_managed_dir, get_skills_install_dir, get_skillshub_home, get_tap_clone_dir,
+    reject_managed_overlap,
+};
 use crate::skill::{parse_frontmatter, warn_invalid_frontmatter, warn_lenient_frontmatter};
 use crate::util::truncate_string;
 
@@ -28,7 +32,7 @@ const TAP_URL_MAX_LEN: usize = 50;
 pub struct TapRow {
     #[tabled(rename = "Name")]
     pub name: String,
-    #[tabled(rename = "URL")]
+    #[tabled(rename = "Source")]
     pub url: String,
     #[tabled(rename = "Skills")]
     pub skills_count: String,
@@ -39,12 +43,64 @@ pub struct TapRow {
 /// Add a new tap from a GitHub URL
 pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
     let github_url = parse_github_url(url)?;
-    let tap_name = github_url.tap_name();
+    let effective_branch = branch.or(github_url.branch.as_deref());
+    let kind = if is_gist_url(url) {
+        TapSourceKind::Gist
+    } else {
+        TapSourceKind::GitHub
+    };
+    add_tap_from_source(
+        &github_url.tap_name(),
+        github_url.base_url(),
+        kind,
+        effective_branch,
+        install,
+    )
+}
 
+/// Register a local Git repository without moving or using its working tree.
+pub(crate) fn add_local_tap(path: &Path, name: &str, branch: Option<&str>, install: bool) -> Result<()> {
+    if !is_valid_repo_id(name) {
+        anyhow::bail!("Invalid tap ID '{name}'. Use owner/repo with letters, numbers, '.', '_' or '-'.");
+    }
+    let source = path
+        .canonicalize()
+        .with_context(|| format!("Could not resolve local Git source {}", path.display()))?;
+    let managed = canonical_managed_root(&get_skillshub_home()?)?;
+    reject_managed_overlap(&source, &managed)?;
+    for git_dir in local_git_dirs(&source)? {
+        reject_managed_overlap(&git_dir, &managed)?;
+    }
+    check_local_managed_dir(&get_tap_clone_dir(name)?, &source)?;
+    check_local_managed_dir(&get_skills_install_dir()?.join(name), &source)?;
+    let source = source.to_str().context("Local Git source path must be valid UTF-8")?;
+
+    // The generic pre-command migration must not touch a rejected source.
+    if super::migration::needs_migration()? {
+        super::migration::migrate_old_installations()?;
+    }
+    add_tap_from_source(name, source.to_owned(), TapSourceKind::LocalGit, branch, install)
+}
+
+pub(crate) fn checked_tap_clone_dir(name: &str, tap: &TapInfo) -> Result<PathBuf> {
+    let clone_dir = get_tap_clone_dir(name)?;
+    if let Some(source) = tap.local_source_path() {
+        check_local_managed_dir(&clone_dir, source)?;
+    }
+    Ok(clone_dir)
+}
+
+fn add_tap_from_source(
+    tap_name: &str,
+    source: String,
+    kind: TapSourceKind,
+    branch: Option<&str>,
+    install: bool,
+) -> Result<()> {
     let mut db = db::init_db()?;
 
     // Check if tap already exists
-    if db.taps.contains_key(&tap_name) {
+    if db.taps.contains_key(tap_name) {
         anyhow::bail!(
             "Tap '{}' already exists. Use 'skillshub tap remove {}' first.",
             tap_name,
@@ -52,49 +108,64 @@ pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
         );
     }
 
-    let base_url = github_url.base_url();
-    println!("{} Adding tap '{}' from {}", "=>".green().bold(), tap_name, base_url);
+    println!("{} Adding tap '{}' from {}", "=>".green().bold(), tap_name, source);
 
-    // CLI --branch overrides URL-parsed branch; either is persisted in TapInfo
-    let effective_branch = branch.or(github_url.branch.as_deref());
-
-    // For gist URLs, use the API-based discovery (no local clone)
-    let registry = if is_gist_url(url) {
+    let registry = if kind == TapSourceKind::Gist {
         println!("  {} Discovering skills...", "○".yellow());
-        discover_skills_from_repo(&github_url, &tap_name)
-            .with_context(|| format!("Failed to discover skills from {}", base_url))?
+        discover_skills_from_repo(&parse_github_url(&source)?, tap_name)
+            .with_context(|| format!("Failed to discover skills from {}", source))?
     } else {
-        // Clone the repo locally and discover skills from the filesystem
-        let taps_dir = get_taps_clone_dir()?;
-        let clone_dir = tap_clone_path(&taps_dir, &tap_name);
-
-        if clone_dir.exists() {
+        let clone_dir = get_tap_clone_dir(tap_name)?;
+        if kind == TapSourceKind::LocalGit {
+            check_local_managed_dir(&clone_dir, Path::new(&source))?;
+        }
+        let parent = clone_dir.parent().context("Clone directory has no parent")?;
+        if clone_dir.try_exists()? {
+            if kind == TapSourceKind::LocalGit {
+                anyhow::bail!("Tap clone directory already exists: {}", clone_dir.display());
+            }
             std::fs::remove_dir_all(&clone_dir)?;
         }
-        if let Some(parent) = clone_dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        std::fs::create_dir_all(parent)?;
 
+        // Discover before placing a local clone in the cache. An invalid
+        // source or branch must not leave behind a destination that blocks re-add.
+        let staging = if kind == TapSourceKind::LocalGit {
+            Some(tempfile::tempdir_in(parent)?)
+        } else {
+            None
+        };
+        let staged_clone = staging.as_ref().map(|dir| dir.path().join("clone"));
+        let dest = staged_clone.as_deref().unwrap_or(&clone_dir);
         println!("  {} Cloning repository...", "○".yellow());
-        git_clone(&base_url, &clone_dir, effective_branch).with_context(|| format!("Failed to clone {}", base_url))?;
+        git_clone(&source, dest, branch).with_context(|| format!("Failed to clone {}", source))?;
 
         println!("  {} Discovering skills...", "○".yellow());
-        discover_skills_from_local(&clone_dir, &tap_name)
-            .with_context(|| format!("Failed to discover skills from {}", base_url))?
+        let registry = discover_skills_from_local(dest, tap_name)
+            .with_context(|| format!("Failed to discover skills from {}", source))?;
+        if let Some(staged_clone) = staged_clone {
+            std::fs::rename(staged_clone, clone_dir)?;
+        }
+        registry
     };
 
     let tap_info = TapInfo {
-        url: base_url.clone(),
+        url: source,
+        source_kind: Some(kind),
         skills_path: "skills".to_string(),
         updated_at: Some(Utc::now()),
         is_default: false,
-        cached_registry: Some(registry.clone()),
-        branch: effective_branch.map(|s| s.to_string()),
+        cached_registry: Some(registry),
+        branch: branch.map(str::to_owned),
     };
 
-    db::add_tap(&mut db, &tap_name, tap_info);
+    db::add_tap(&mut db, tap_name, tap_info);
     db::save_db(&db)?;
 
+    let registry = db.taps[tap_name]
+        .cached_registry
+        .as_ref()
+        .expect("registry was just saved");
     println!(
         "  {} Added tap '{}' with {} skills",
         "✓".green(),
@@ -117,7 +188,7 @@ pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
     // Install all skills if requested
     if install && !registry.skills.is_empty() {
         println!();
-        super::skill::install_all_from_tap(&tap_name)?;
+        super::skill::install_all_from_tap(tap_name)?;
     }
 
     Ok(())
@@ -134,6 +205,13 @@ pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
     if tap.is_default {
         anyhow::bail!("Cannot remove the default tap '{}'", name);
     }
+
+    // Check the cache path before removing skills or changing the database.
+    let clone_dir = if tap.is_gist() {
+        None
+    } else {
+        Some(checked_tap_clone_dir(name, tap)?)
+    };
 
     // Handle installed skills from this tap
     let installed_from_tap = db::get_skills_from_tap(&db, name);
@@ -170,8 +248,7 @@ pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
     db::save_db(&db)?;
 
     // Clean up local clone directory
-    if let Ok(taps_dir) = get_taps_clone_dir() {
-        let clone_dir = tap_clone_path(&taps_dir, name);
+    if let Some(clone_dir) = clone_dir {
         if clone_dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&clone_dir) {
                 eprintln!("  {} Failed to remove clone directory: {}", "!".yellow(), e);
@@ -286,7 +363,7 @@ pub fn list_taps() -> Result<()> {
 }
 
 /// Update tap registries (fetch latest from remote)
-pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
+pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<()> {
     let mut db = db::init_db()?;
     let install_dir = get_skills_install_dir()?;
 
@@ -300,11 +377,12 @@ pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
         None => db.taps.keys().cloned().collect(),
     };
 
+    let mut installed_count = 0;
     for tap_name in taps_to_update {
-        let tap = db.taps.get(&tap_name).unwrap().clone();
+        let tap = db.taps.get_mut(&tap_name).unwrap();
 
         // Skip synthetic gist taps — they have no backing repository to update from
-        if tap.url.contains("gist.github.com") {
+        if tap.is_gist() {
             let count = count_installed_skills(&db, &tap_name);
             println!("  {} {} ({} skills, gist)", "✓".green(), tap_name, count);
             continue;
@@ -312,7 +390,7 @@ pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
 
         print!("  {} Updating {}...", "○".yellow(), tap_name);
 
-        match update_single_tap(&mut db, &tap_name, &tap) {
+        match update_single_tap(&tap_name, tap) {
             Ok(result) => {
                 println!("\r  {} {} ({} skills)", "✓".green(), tap_name, result.total);
 
@@ -335,7 +413,8 @@ pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
                 // from current membership rather than the diff baseline, so the
                 // "re-run with --prune" hint still detects them after a plain
                 // (non-prune) update has already refreshed the cache.
-                let orphaned = orphaned_installed_skills(&db, &tap_name, &result.current_skills);
+                let registry = db.taps[&tap_name].cached_registry.as_ref().unwrap();
+                let orphaned = orphaned_installed_skills(&db, &tap_name, registry);
 
                 if !orphaned.is_empty() {
                     if prune {
@@ -364,6 +443,24 @@ pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
                         println!("      (or re-run with --prune to remove them automatically)");
                     }
                 }
+
+                if install_new {
+                    if !result.has_baseline {
+                        println!(
+                            "    {} No cached baseline for '{}'; no skills installed.",
+                            "!".yellow(),
+                            tap_name
+                        );
+                    } else {
+                        installed_count += install_new_from_tap(
+                            &mut db,
+                            &install_dir,
+                            &tap_name,
+                            &result.clone_dir,
+                            &result.new_skills,
+                        );
+                    }
+                }
             }
             Err(e) => {
                 println!("\r  {} {} ({:#})", "✗".red(), tap_name, e);
@@ -372,6 +469,9 @@ pub fn update_tap(name: Option<&str>, prune: bool) -> Result<()> {
     }
 
     db::save_db(&db)?;
+    if installed_count > 0 {
+        link_to_agents()?;
+    }
 
     Ok(())
 }
@@ -384,17 +484,16 @@ struct TapUpdateResult {
     new_skills: Vec<String>,
     /// Skills removed from the tap since last update
     removed_skills: Vec<String>,
-    /// All skill names present in the freshly-fetched registry (authoritative
-    /// upstream state). The caller uses this to compute which installed skills
-    /// are now orphaned by membership, independent of the diff baseline — so a
-    /// re-run after a non-prune update still detects them.
-    current_skills: std::collections::HashSet<String>,
+    /// Whether the tap had a cached registry before this update
+    has_baseline: bool,
+    /// Clone used to discover the refreshed registry
+    clone_dir: PathBuf,
 }
 
 /// Ensure a fresh clone of the tap exists at its configured branch, cloning
 /// if there is no local copy yet and pulling otherwise.
 pub(super) fn ensure_fresh_clone(name: &str, tap: &TapInfo) -> Result<PathBuf> {
-    let clone_dir = get_tap_clone_dir(name)?;
+    let clone_dir = checked_tap_clone_dir(name, tap)?;
     if clone_dir.try_exists()? {
         pull_or_reclone(&clone_dir, &tap.url, tap.branch.as_deref())
             .with_context(|| format!("Failed to pull updates for {}", name))?;
@@ -416,58 +515,44 @@ pub(super) fn refresh_git_tap(name: &str, tap: &TapInfo) -> Result<(PathBuf, Tap
 }
 
 /// Update a single tap, refresh cache, and return what changed
-fn update_single_tap(db: &mut Database, name: &str, tap: &TapInfo) -> Result<TapUpdateResult> {
-    // For gist taps, use API-based discovery (no local clone)
-    let new_registry = if is_gist_url(&tap.url) {
-        let github_url = parse_github_url(&tap.url)?;
-        discover_skills_from_repo(&github_url, name)?
-    } else {
-        refresh_git_tap(name, tap)?.1
-    };
-
-    // Compare old vs new registries to detect changes
-    let old_skills: std::collections::HashSet<&String> = tap
-        .cached_registry
-        .as_ref()
-        .map(|r| r.skills.keys().collect())
-        .unwrap_or_default();
-    let new_skills_set: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-    // Skip change reporting when there is no cached baseline (first update or after cache clear)
+fn update_single_tap(name: &str, tap: &mut TapInfo) -> Result<TapUpdateResult> {
+    let (clone_dir, registry) = refresh_git_tap(name, tap)?;
     let has_baseline = tap.cached_registry.is_some();
-
-    let mut added: Vec<String> = if has_baseline {
-        new_skills_set.difference(&old_skills).map(|s| (*s).clone()).collect()
-    } else {
-        Vec::new()
-    };
-    let mut removed: Vec<String> = if has_baseline {
-        old_skills.difference(&new_skills_set).map(|s| (*s).clone()).collect()
-    } else {
-        Vec::new()
-    };
-
-    // Sort for deterministic output
-    added.sort();
-    removed.sort();
-
-    let total = new_registry.skills.len();
-    // Authoritative set of skills that currently exist upstream, captured before
-    // the registry is moved into the cache below.
-    let current_skills: std::collections::HashSet<String> = new_registry.skills.keys().cloned().collect();
-
-    // Update cache and timestamp in database
-    if let Some(t) = db.taps.get_mut(name) {
-        t.cached_registry = Some(new_registry);
-        t.updated_at = Some(Utc::now());
-    }
+    let (new_skills, removed_skills) = diff_registries(tap.cached_registry.as_ref(), &registry);
+    let total = registry.skills.len();
+    tap.cached_registry = Some(registry);
+    tap.updated_at = Some(Utc::now());
 
     Ok(TapUpdateResult {
         total,
-        new_skills: added,
-        removed_skills: removed,
-        current_skills,
+        new_skills,
+        removed_skills,
+        has_baseline,
+        clone_dir,
     })
+}
+
+fn diff_registries(old: Option<&TapRegistry>, current: &TapRegistry) -> (Vec<String>, Vec<String>) {
+    // A missing cache is not an empty registry; there is nothing to compare.
+    let Some(old) = old else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let mut added: Vec<_> = current
+        .skills
+        .keys()
+        .filter(|name| !old.skills.contains_key(*name))
+        .cloned()
+        .collect();
+    let mut removed: Vec<_> = old
+        .skills
+        .keys()
+        .filter(|name| !current.skills.contains_key(*name))
+        .cloned()
+        .collect();
+    added.sort();
+    removed.sort();
+    (added, removed)
 }
 
 /// Count installed skills for a given tap
@@ -479,14 +564,10 @@ fn count_installed_skills(db: &Database, tap_name: &str) -> usize {
 /// freshly-fetched registry). Membership-based, so it stays correct across
 /// re-runs — unlike a diff against a baseline the update itself overwrites, it
 /// still reports orphans after a non-prune update has refreshed the cache.
-fn orphaned_installed_skills(
-    db: &Database,
-    tap_name: &str,
-    current_skills: &std::collections::HashSet<String>,
-) -> Vec<String> {
+fn orphaned_installed_skills(db: &Database, tap_name: &str, current: &TapRegistry) -> Vec<String> {
     let mut orphaned: Vec<String> = db::get_skills_from_tap(db, tap_name)
         .into_iter()
-        .filter(|(_, skill)| !current_skills.contains(&skill.skill))
+        .filter(|(_, skill)| !current.skills.contains_key(&skill.skill))
         .map(|(_, skill)| skill.skill.clone())
         .collect();
     orphaned.sort();
@@ -853,6 +934,7 @@ mod tests {
     fn make_tap_info(is_default: bool, skill_names: &[&str]) -> TapInfo {
         TapInfo {
             url: "https://github.com/test/tap".to_string(),
+            source_kind: None,
             skills_path: "skills".to_string(),
             updated_at: None,
             is_default,
@@ -918,11 +1000,7 @@ mod tests {
         let old_registry = make_registry("test/tap", &["alpha", "beta"]);
         let new_registry = make_registry("test/tap", &["alpha", "beta", "gamma"]);
 
-        let old_keys: std::collections::HashSet<&String> = old_registry.skills.keys().collect();
-        let new_keys: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-        let added: Vec<String> = new_keys.difference(&old_keys).map(|s| (*s).clone()).collect();
-        let removed: Vec<String> = old_keys.difference(&new_keys).map(|s| (*s).clone()).collect();
+        let (added, removed) = diff_registries(Some(&old_registry), &new_registry);
 
         assert_eq!(added, vec!["gamma".to_string()]);
         assert!(removed.is_empty());
@@ -933,13 +1011,7 @@ mod tests {
         let old_registry = make_registry("test/tap", &["alpha", "beta", "gamma"]);
         let new_registry = make_registry("test/tap", &["alpha"]);
 
-        let old_keys: std::collections::HashSet<&String> = old_registry.skills.keys().collect();
-        let new_keys: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-        let added: Vec<String> = new_keys.difference(&old_keys).map(|s| (*s).clone()).collect();
-        let mut removed: Vec<String> = old_keys.difference(&new_keys).map(|s| (*s).clone()).collect();
-        removed.sort();
-
+        let (added, removed) = diff_registries(Some(&old_registry), &new_registry);
         assert!(added.is_empty());
         assert_eq!(removed, vec!["beta".to_string(), "gamma".to_string()]);
     }
@@ -950,31 +1022,9 @@ mod tests {
         let new_registry = make_registry("test/tap", &["alpha"]);
 
         let mut db = Database::default();
-        db.installed.insert(
-            "test/tap/beta".to_string(),
-            InstalledSkill {
-                tap: "test/tap".to_string(),
-                skill: "beta".to_string(),
-                commit: None,
-                installed_at: Utc::now(),
-                source_url: None,
-                source_path: None,
-                gist_updated_at: None,
-            },
-        );
-
-        let old_keys: std::collections::HashSet<&String> = old_registry.skills.keys().collect();
-        let new_keys: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-        let removed: Vec<String> = old_keys.difference(&new_keys).map(|s| (*s).clone()).collect();
-        let removed_installed: Vec<String> = removed
-            .iter()
-            .filter(|skill_name| {
-                let full_name = format!("{}/{}", "test/tap", skill_name);
-                db.installed.contains_key(&full_name)
-            })
-            .cloned()
-            .collect();
+        insert_installed(&mut db, "test/tap", "beta");
+        let (_, removed) = diff_registries(Some(&old_registry), &new_registry);
+        let removed_installed = orphaned_installed_skills(&db, "test/tap", &new_registry);
 
         assert_eq!(removed, vec!["beta".to_string()]);
         assert_eq!(removed_installed, vec!["beta".to_string()]);
@@ -1003,7 +1053,7 @@ mod tests {
         insert_installed(&mut db, "test/tap", "alpha");
         insert_installed(&mut db, "test/tap", "beta");
 
-        let current: std::collections::HashSet<String> = ["alpha".to_string()].into_iter().collect();
+        let current = make_registry("test/tap", &["alpha"]);
         assert_eq!(
             orphaned_installed_skills(&db, "test/tap", &current),
             vec!["beta".to_string()]
@@ -1017,8 +1067,7 @@ mod tests {
         insert_installed(&mut db, "test/tap", "alpha");
         insert_installed(&mut db, "test/tap", "beta");
 
-        let current: std::collections::HashSet<String> =
-            ["alpha".to_string(), "beta".to_string()].into_iter().collect();
+        let current = make_registry("test/tap", &["alpha", "beta"]);
         assert!(orphaned_installed_skills(&db, "test/tap", &current).is_empty());
     }
 
@@ -1029,7 +1078,7 @@ mod tests {
         insert_installed(&mut db, "test/tap", "beta");
         insert_installed(&mut db, "other/tap", "beta");
 
-        let current: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let current = make_registry("test/tap", &[]);
         // Only the target tap's orphan is reported.
         assert_eq!(
             orphaned_installed_skills(&db, "test/tap", &current),
@@ -1050,7 +1099,7 @@ mod tests {
 
         // Simulates the re-run: the registry (cache already overwritten by the prior
         // non-prune update) no longer lists `beta`, yet `beta` is still installed.
-        let current: std::collections::HashSet<String> = ["alpha".to_string()].into_iter().collect();
+        let current = make_registry("test/tap", &["alpha"]);
         assert_eq!(
             orphaned_installed_skills(&db, "test/tap", &current),
             vec!["beta".to_string()],
@@ -1161,28 +1210,25 @@ mod tests {
         let old_registry = make_registry("test/tap", &["alpha", "beta"]);
         let new_registry = make_registry("test/tap", &["alpha", "beta"]);
 
-        let old_keys: std::collections::HashSet<&String> = old_registry.skills.keys().collect();
-        let new_keys: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-        let added: Vec<String> = new_keys.difference(&old_keys).map(|s| (*s).clone()).collect();
-        let removed: Vec<String> = old_keys.difference(&new_keys).map(|s| (*s).clone()).collect();
+        let (added, removed) = diff_registries(Some(&old_registry), &new_registry);
 
         assert!(added.is_empty());
         assert!(removed.is_empty());
     }
 
     #[test]
-    fn test_tap_update_from_empty_cache() {
-        // First update (no cached registry) — all skills are "new"
+    fn test_tap_update_without_a_baseline_reports_no_diff() {
         let new_registry = make_registry("test/tap", &["alpha", "beta"]);
+        let (added, removed) = diff_registries(None, &new_registry);
+        assert!(added.is_empty());
+        assert!(removed.is_empty());
+    }
 
-        let old_keys: std::collections::HashSet<&String> = std::collections::HashSet::new();
-        let new_keys: std::collections::HashSet<&String> = new_registry.skills.keys().collect();
-
-        let mut added: Vec<String> = new_keys.difference(&old_keys).map(|s| (*s).clone()).collect();
-        added.sort();
-        let removed: Vec<String> = old_keys.difference(&new_keys).map(|s| (*s).clone()).collect();
-
+    #[test]
+    fn test_tap_update_with_an_empty_baseline_reports_all_additions() {
+        let old_registry = make_registry("test/tap", &[]);
+        let new_registry = make_registry("test/tap", &["beta", "alpha"]);
+        let (added, removed) = diff_registries(Some(&old_registry), &new_registry);
         assert_eq!(added, vec!["alpha".to_string(), "beta".to_string()]);
         assert!(removed.is_empty());
     }

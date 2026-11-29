@@ -69,11 +69,14 @@ skillshub tap add <owner/repo> --install    # Add tap and install all skills
 skillshub tap remove <owner/repo>           # Remove a tap and uninstall its skills
 skillshub tap remove <owner/repo> --keep-skills  # Remove tap but keep skills installed
 skillshub tap update [owner/repo]           # Refresh tap registry
+skillshub tap update <owner/repo> --install-new  # Install skills added since the last cached registry
 skillshub tap update --prune                 # Refresh, uninstalling installed skills no longer in the tap
-skillshub tap install-all <owner/repo>      # Install all skills from a tap
+skillshub tap install-all <owner/repo>      # Install every missing skill from a tap
 ```
 
 `tap update` refreshes the registry without changing installed copies by default. Pass `--prune` to uninstall skills missing from the refreshed registry. See [Pruning Orphaned Skills](prune-orphaned-skills.md#behavior) for what counts as a removal.
+
+`--install-new` requires a tap name. It installs only skills found in the refreshed registry that were absent from the previous cache and are not already installed. The first refresh without a cache establishes a baseline and installs nothing. A plain refresh advances the baseline too. Since the new cache is saved even if an install fails, retry that skill with `skillshub install <owner/repo/skill>`. To install older missing skills too, use `tap install-all <owner/repo>`. Gist taps are skipped, and a failed refresh triggers neither installation nor pruning.
 
 ## Agent Management
 ```bash

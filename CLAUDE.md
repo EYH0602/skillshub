@@ -9,6 +9,10 @@ For architecture, CLI reference, supported agents, and skill/tap formats, see `d
 
 Global external discovery reads `~/.agents/skills` and agent directories. `external scan --project <DIR>` only reports project skills; it must not open or migrate the global database. See [External skill discovery](docs/external-skill-discovery.md).
 
+Crush (`.crush`) uses a platform-specific user directory. Discover it separately from the home-relative agent paths used by project scans. Do not use Claude, project `.crush` directories, or `CRUSH_SKILLS_DIR` as substitutes. See [Supported agents](docs/architecture.md#supported-agents).
+
+`tap add --local <DIR> --name <owner/repo>` saves an absolute source path and uses a separate managed clone. Local taps read commits from the selected branch, never uncommitted worktree edits. See [Git-based taps](docs/git-based-taps.md#local-git-sources).
+
 `project sync` installs pins from the Git repository root's `skillshub.yaml` into `.agents/skills`. `project list` reports only installed skills this project manages. Both bypass global migration and never link to agents. See [Project skills](docs/project-skills.md).
 
 ## Development
@@ -35,10 +39,12 @@ cargo run -- list        # Run directly
 ```bash
 cargo run -- tap list
 cargo run -- tap add owner/repo --branch dev
+cargo run -- tap add --local /path/to/skills-repo --name local/my-skills --branch dev --install
 cargo run -- list
 cargo run -- install EYH0602/skillshub/using-skillshub
 cargo run -- update --prune
 cargo run -- tap update --prune
+cargo run -- tap update owner/repo --install-new
 cargo run -- prune
 cargo run -- prune owner/repo --dry-run
 cargo run -- link
@@ -51,6 +57,8 @@ cargo run -- doctor
 cargo run -- tui
 cargo run -- completions bash
 ```
+
+`tap update <tap> --install-new` compares the refreshed registry with the previous cache. With no cache it installs nothing. The refresh advances the cache even if an install fails; retry with `skillshub install <tap>/<skill>`. Use `tap install-all <tap>` for all missing skills.
 
 ### Planning
 

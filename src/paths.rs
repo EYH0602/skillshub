@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Get home directory - supports test override via SKILLSHUB_TEST_HOME env var
 pub fn get_home_dir() -> Option<PathBuf> {
@@ -27,8 +27,69 @@ pub fn get_taps_clone_dir() -> Result<PathBuf> {
 
 /// Get the clone directory for a specific tap (~/.skillshub/taps/owner/repo)
 pub fn get_tap_clone_dir(tap_name: &str) -> Result<PathBuf> {
-    let taps_dir = get_taps_clone_dir()?;
-    Ok(crate::registry::git::tap_clone_path(&taps_dir, tap_name))
+    let valid_component = |part: &str| {
+        !part.contains(['/', '\\']) && matches!(Path::new(part).components().next(), Some(Component::Normal(_)))
+    };
+    let valid = match tap_name.split_once('/') {
+        Some((owner, repo)) => valid_component(owner) && valid_component(repo),
+        None => valid_component(tap_name), // Legacy taps can have a single component.
+    };
+    if !valid {
+        anyhow::bail!("Invalid tap ID: {tap_name}");
+    }
+    Ok(crate::registry::git::tap_clone_path(&get_taps_clone_dir()?, tap_name))
+}
+
+/// Resolve the managed root even before the directory has been created.
+pub(crate) fn canonical_managed_root(root: &Path) -> Result<PathBuf> {
+    match root.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !root.is_symlink() => Ok(root
+            .parent()
+            .context("Missing home directory")?
+            .canonicalize()?
+            .join(".skillshub")),
+        Err(err) => Err(err).with_context(|| format!("Failed to resolve {}", root.display())),
+    }
+}
+
+/// Local sources may neither be in managed storage nor contain it.
+pub(crate) fn reject_managed_overlap(source: &Path, managed: &Path) -> Result<()> {
+    if source.starts_with(managed) || managed.starts_with(source) {
+        anyhow::bail!("Local Git source overlaps managed storage: {}", source.display());
+    }
+    Ok(())
+}
+
+/// Only local taps need these checks. The managed root itself may be relocated
+/// with a symlink; no descendant may point back outside that resolved root.
+pub(crate) fn check_local_managed_dir(path: &Path, source: &Path) -> Result<()> {
+    if !source.is_absolute() {
+        anyhow::bail!("Local Git source path is not absolute: {}", source.display());
+    }
+    let root = get_skillshub_home()?;
+    let relative = path.strip_prefix(&root).context("Path is outside managed storage")?;
+    let mut current = canonical_managed_root(&root)?;
+    reject_managed_overlap(source, &current)?;
+    match source.canonicalize() {
+        Ok(resolved) => reject_managed_overlap(&resolved, &current)?,
+        // A cached install or explicit removal does not require a live source.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err).with_context(|| format!("Failed to resolve {}", source.display())),
+    }
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            anyhow::bail!("Invalid managed path: {}", path.display());
+        };
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => anyhow::bail!("Managed path is not a real directory: {}", current.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).with_context(|| format!("Failed to inspect {}", current.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Check if a directory looks like a valid skillshub skills directory

@@ -16,11 +16,47 @@ pub fn check_git() -> Result<()> {
 
 /// Compute the local clone path for a tap: `<taps_dir>/<owner>/<repo>`
 pub fn tap_clone_path(taps_dir: &Path, tap_name: &str) -> PathBuf {
-    let parts: Vec<&str> = tap_name.splitn(2, '/').collect();
-    match parts.as_slice() {
-        [owner, repo] => taps_dir.join(owner).join(repo),
-        _ => taps_dir.join(tap_name),
+    taps_dir.join(tap_name)
+}
+
+/// Local taps use the file transport and never fall back to a network remote.
+fn git_for_source(url: &str) -> Command {
+    let mut cmd = Command::new("git");
+    if Path::new(url).is_absolute() {
+        cmd.env("GIT_ALLOW_PROTOCOL", "file");
     }
+    cmd
+}
+
+/// Return the Git metadata directories of a worktree root or bare repository.
+pub(super) fn local_git_dirs(path: &Path) -> Result<[PathBuf; 2]> {
+    let probe = Command::new("git")
+        .current_dir(path)
+        .args([
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--is-bare-repository",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--show-prefix",
+        ])
+        .output()
+        .context("Failed to inspect local repository with git")?;
+    let invalid_repo = || anyhow::anyhow!("Not a Git repository root: {}", path.display());
+    if !probe.status.success() {
+        return Err(invalid_repo());
+    }
+
+    let text = std::str::from_utf8(&probe.stdout).context("Git repository paths must be valid UTF-8")?;
+    let mut lines = text.lines();
+    let inside_worktree = lines.next() == Some("true");
+    let bare = lines.next() == Some("true");
+    let git_dir = Path::new(lines.next().ok_or_else(invalid_repo)?).canonicalize()?;
+    let common_dir = path.join(lines.next().ok_or_else(invalid_repo)?).canonicalize()?;
+    if !(inside_worktree && lines.next() == Some("") || bare && path == git_dir) {
+        return Err(invalid_repo());
+    }
+    Ok([git_dir, common_dir])
 }
 
 /// Clone a git repository (shallow, depth 1) to the given destination directory.
@@ -28,14 +64,18 @@ pub fn tap_clone_path(taps_dir: &Path, tap_name: &str) -> PathBuf {
 /// Uses `.status()` so git's progress output streams to the terminal.
 pub fn git_clone(url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
     check_git()?;
-    let mut cmd = Command::new("git");
+    let mut cmd = git_for_source(url);
     cmd.args(["clone", "--depth", "1"]);
+    if Path::new(url).is_absolute() {
+        // Disable local hardlink optimizations and clone only committed objects.
+        cmd.args(["--no-local", "--no-recurse-submodules"]);
+    }
 
     if let Some(b) = branch {
         cmd.args(["-b", b]);
     }
 
-    cmd.arg(url).arg(dest);
+    cmd.arg("--").arg(url).arg(dest);
 
     let status = cmd.status().context("Failed to run git clone (is git installed?)")?;
 
@@ -48,15 +88,30 @@ pub fn git_clone(url: &str, dest: &Path, branch: Option<&str>) -> Result<()> {
 
 /// Pull latest changes in an existing clone (fast-forward only).
 /// Uses `.status()` so git's progress output streams to the terminal.
-pub fn git_pull(repo_path: &Path) -> Result<()> {
-    let status = Command::new("git")
-        .args(["pull", "--ff-only"])
-        .current_dir(repo_path)
-        .status()
-        .context("Failed to run git pull")?;
+fn git_pull(repo_path: &Path, url: &str) -> Result<()> {
+    let mut cmd = git_for_source(url);
+    cmd.args(["pull", "--ff-only"]);
+    if Path::new(url).is_absolute() {
+        cmd.arg("--no-recurse-submodules");
+    }
+    let status = cmd.current_dir(repo_path).status().context("Failed to run git pull")?;
 
     if !status.success() {
         anyhow::bail!("git pull failed");
+    }
+
+    // A fast-forward pull reports success when the source rewinds and the
+    // clone is now ahead. Force a fresh clone so HEAD matches the source.
+    if Path::new(url).is_absolute() {
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD", "FETCH_HEAD"])
+            .current_dir(repo_path)
+            .output()
+            .context("Failed to verify refreshed commit")?;
+        let mut commits = output.stdout.split(|&byte| byte == b'\n');
+        if !output.status.success() || commits.next() != commits.next() {
+            anyhow::bail!("Managed clone does not match the source commit");
+        }
     }
 
     Ok(())
@@ -78,52 +133,36 @@ pub fn git_head_sha(repo_path: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+fn clone_matches_source(clone_dir: &Path, url: &str, branch: Option<&str>) -> bool {
+    if !std::fs::symlink_metadata(clone_dir.join(".git")).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let git_output = |args: &[&str]| Command::new("git").args(args).current_dir(clone_dir).output();
+    if !git_output(&["rev-parse", "HEAD"]).is_ok_and(|out| out.status.success()) {
+        return false;
+    }
+    let matches_output = |args: &[&str], expected: &str| {
+        git_output(args).is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']) == expected
+        })
+    };
+    let remote_args = if Path::new(url).is_absolute() {
+        // Read the literal path before any user-configured URL rewrites.
+        ["config", "--get", "remote.origin.url"]
+    } else {
+        ["remote", "get-url", "origin"]
+    };
+    matches_output(&remote_args, url)
+        && branch.is_none_or(|expected| matches_output(&["rev-parse", "--abbrev-ref", "HEAD"], expected))
+}
+
 /// Ensure a tap clone exists and is healthy. Clone if missing or corrupted.
 pub fn ensure_clone(clone_dir: &Path, url: &str, branch: Option<&str>) -> Result<PathBuf> {
-    if clone_dir.join(".git").exists() {
-        // Verify the clone is functional
-        let rev_check = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(clone_dir)
-            .output();
-
-        let rev_ok = matches!(rev_check, Ok(ref output) if output.status.success());
-
-        // Verify remote URL matches expected
-        let remote_ok = if rev_ok {
-            let remote = Command::new("git")
-                .args(["remote", "get-url", "origin"])
-                .current_dir(clone_dir)
-                .output();
-            matches!(remote, Ok(ref output) if output.status.success()
-                && String::from_utf8_lossy(&output.stdout).trim() == url)
-        } else {
-            false
-        };
-
-        // Verify checked-out branch matches requested branch (if specified)
-        let branch_ok = if rev_ok && remote_ok {
-            match branch {
-                Some(expected) => {
-                    let current = Command::new("git")
-                        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-                        .current_dir(clone_dir)
-                        .output();
-                    matches!(current, Ok(ref output) if output.status.success()
-                        && String::from_utf8_lossy(&output.stdout).trim() == expected)
-                }
-                None => true, // No specific branch requested, any branch is fine
-            }
-        } else {
-            false
-        };
-
-        if rev_ok && remote_ok && branch_ok {
-            return Ok(clone_dir.to_path_buf());
-        }
-
-        // Corrupted, wrong remote, or wrong branch — remove and re-clone
-        eprintln!("  Re-cloning tap (clone was corrupted or remote changed)...");
+    if clone_matches_source(clone_dir, url, branch) {
+        return Ok(clone_dir.to_path_buf());
+    }
+    if clone_dir.try_exists()? {
+        eprintln!("  Re-cloning tap (clone was corrupted or source changed)...");
         std::fs::remove_dir_all(clone_dir)?;
     }
 
@@ -135,42 +174,31 @@ pub fn ensure_clone(clone_dir: &Path, url: &str, branch: Option<&str>) -> Result
     Ok(clone_dir.to_path_buf())
 }
 
-/// Pull latest changes, falling back to delete + re-clone on failure.
-///
-/// On pull failure, the existing clone is renamed to a backup before re-cloning.
-/// If re-clone also fails (e.g. transient network error), the backup is restored
-/// so the user doesn't lose their local clone.
+/// Pull latest changes, falling back to a fresh clone on failure.
+/// A failed re-clone leaves the existing clone in place.
 pub fn pull_or_reclone(clone_dir: &Path, url: &str, branch: Option<&str>) -> Result<()> {
-    match git_pull(clone_dir) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            eprintln!("  Pull failed, re-cloning...");
-            let backup = clone_dir.with_extension("bak");
-            // Move existing clone to backup
-            if backup.exists() {
-                std::fs::remove_dir_all(&backup)?;
-            }
-            std::fs::rename(clone_dir, &backup)?;
-
-            if let Some(parent) = clone_dir.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-
-            match git_clone(url, clone_dir, branch) {
-                Ok(()) => {
-                    // Re-clone succeeded, clean up backup
-                    let _ = std::fs::remove_dir_all(&backup);
-                    Ok(())
-                }
-                Err(e) => {
-                    // Re-clone failed, restore backup so the user keeps their clone
-                    eprintln!("  Re-clone failed, restoring previous clone...");
-                    let _ = std::fs::rename(&backup, clone_dir);
-                    Err(e)
-                }
-            }
-        }
+    let local = Path::new(url).is_absolute();
+    if (!local || clone_matches_source(clone_dir, url, branch)) && git_pull(clone_dir, url).is_ok() {
+        return Ok(());
     }
+
+    eprintln!("  Pull failed, re-cloning...");
+    let parent = clone_dir.parent().context("Clone directory has no parent")?;
+    let replacement = tempfile::tempdir_in(parent)?;
+    let staged = replacement.path().join("clone");
+    // A private staging directory cannot collide with another tap named `repo.bak`.
+    git_clone(url, &staged, branch)?;
+
+    let backup = replacement.path().join("backup");
+    std::fs::rename(clone_dir, &backup)?;
+    if let Err(err) = std::fs::rename(staged, clone_dir) {
+        if std::fs::rename(&backup, clone_dir).is_err() {
+            let backup_dir = replacement.keep();
+            return Err(err).with_context(|| format!("Previous clone kept in {}", backup_dir.display()));
+        }
+        return Err(err).context("Failed to replace tap clone");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -586,7 +614,7 @@ mod tests {
             .output()
             .unwrap();
 
-        let result = git_pull(&clone_dir);
+        let result = git_pull(&clone_dir, &url);
         assert!(result.is_ok(), "git_pull failed: {:?}", result);
         assert!(clone_dir.join("pulled-file.txt").exists());
     }
@@ -624,7 +652,7 @@ mod tests {
     #[test]
     fn test_git_pull_non_repo() {
         let temp = tempfile::TempDir::new().unwrap();
-        let result = git_pull(temp.path());
+        let result = git_pull(temp.path(), "https://github.com/owner/repo");
         assert!(result.is_err());
     }
 }

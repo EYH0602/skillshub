@@ -108,8 +108,13 @@ Local directory layout:
 | Warp     | `~/.warp`      | `~/.warp/skills`      |
 | Cline    | `~/.cline`     | `~/.cline/skills`     |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` |
+| Crush    | `~/.config/crush` (Unix default) | `~/.config/crush/skills` (Unix default) |
 
-To add a new agent, update `KNOWN_AGENTS` in `src/agent.rs`.
+`KNOWN_AGENTS` in `src/agent.rs` lists home-relative paths that also apply to project scans. Crush is separate: its `.crush` ID points only to its [user skills location](https://github.com/charmbracelet/crush/blob/v0.104.0/README.md#agent-skills). On Unix, Skillshub uses `$XDG_CONFIG_HOME/crush` for a nonempty absolute `XDG_CONFIG_HOME`; otherwise it uses `~/.config/crush`. On Windows it uses `%LOCALAPPDATA%\crush`, with `%USERPROFILE%\AppData\Local\crush` as the fallback.
+
+The selected Crush directory must already exist. Discovery creates nothing, and `link` creates the `skills` subdirectory only once the agent is detected. Project `.crush/skills` and `CRUSH_SKILLS_DIR` are outside this integration's scope.
+
+Skillshub links skills into both Crush and Claude when both agents are present. Crush can read both locations and [removes duplicate skill names itself](https://github.com/charmbracelet/crush/blob/v0.104.0/internal/skills/skills.go#L363-L379).
 
 ## Skill Format
 

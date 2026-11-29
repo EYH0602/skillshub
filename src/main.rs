@@ -29,6 +29,18 @@ fn main() -> Result<()> {
         return external_scan_project(project);
     }
 
+    // Validate local sources before migrating anything under managed storage.
+    if let Commands::Tap(TapCommands::Add {
+        local: Some(path),
+        name: Some(name),
+        branch,
+        install,
+        ..
+    }) = &cli.command
+    {
+        return registry::tap::add_local_tap(path, name, branch.as_deref(), *install);
+    }
+
     // Project commands never open or migrate the global installation database.
     if !matches!(cli.command, Commands::Migrate | Commands::Project(_)) && needs_migration()? {
         migrate_old_installations()?;
@@ -53,10 +65,22 @@ fn main() -> Result<()> {
         Commands::Link => link_to_agents()?,
         Commands::Agents => show_agents()?,
         Commands::Tap(tap_cmd) => match tap_cmd {
-            TapCommands::Add { url, install, branch } => add_tap(&url, branch.as_deref(), install)?,
+            TapCommands::Add {
+                url, install, branch, ..
+            } => {
+                add_tap(
+                    &url.expect("clap requires a URL for non-local taps"),
+                    branch.as_deref(),
+                    install,
+                )?;
+            }
             TapCommands::Remove { name, keep_skills } => remove_tap(&name, keep_skills)?,
             TapCommands::List => list_taps()?,
-            TapCommands::Update { name, prune } => update_tap(name.as_deref(), prune)?,
+            TapCommands::Update {
+                name,
+                prune,
+                install_new,
+            } => update_tap(name.as_deref(), prune, install_new)?,
             TapCommands::InstallAll { name } => install_all_from_tap(&name)?,
         },
         Commands::Project(project_cmd) => run_project(project_cmd)?,
