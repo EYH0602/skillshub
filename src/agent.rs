@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use tabled::Tabled;
 
 use crate::paths::get_home_dir;
 
-/// Agent configuration: (name, agent_dir, skills_subdir)
+/// Home-relative agent paths, also used for project scans: (name, agent_dir, skills_subdir).
 pub const KNOWN_AGENTS: &[(&str, &str, &str)] = &[
     (".claude", ".claude", "skills"),
     (".codex", ".codex", "skills"),
@@ -24,6 +24,42 @@ pub const KNOWN_AGENTS: &[(&str, &str, &str)] = &[
     (".cline", ".cline", "skills"),
     (".antigravity", ".gemini/config", "skills"),
 ];
+
+const CRUSH_NAME: &str = ".crush";
+
+fn is_within_test_home(path: &Path, home: &Path) -> bool {
+    if !path.starts_with(home) || path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+
+    match path.canonicalize() {
+        Ok(path) => home.canonicalize().is_ok_and(|home| path.starts_with(home)),
+        // A missing override inside the fixture stays selected, just as in production.
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn crush_config_dir(home: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let (env_var, relative_default) = ("LOCALAPPDATA", r"AppData\Local\crush");
+    #[cfg(not(windows))]
+    let (env_var, relative_default) = ("XDG_CONFIG_HOME", ".config/crush");
+
+    if let Some(mut config_dir) = std::env::var_os(env_var)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        config_dir.push("crush");
+        // An inherited override must not reach the real home during fixture runs.
+        if std::env::var("SKILLSHUB_TEST_HOME").is_err()
+            || home.is_some_and(|home| is_within_test_home(&config_dir, home))
+        {
+            return Some(config_dir);
+        }
+    }
+
+    home.map(|path| path.join(relative_default))
+}
 
 /// Discovered agent info
 pub struct AgentInfo {
@@ -48,8 +84,9 @@ pub struct AgentRow {
 /// Discover coding agents on the system
 pub fn discover_agents() -> Vec<AgentInfo> {
     let mut agents = Vec::new();
+    let home = get_home_dir();
 
-    if let Some(home) = get_home_dir() {
+    if let Some(home) = &home {
         for (name, agent_dir, skills_subdir) in KNOWN_AGENTS {
             let agent_path = home.join(agent_dir);
             let exists = if *name == ".antigravity" {
@@ -68,6 +105,15 @@ pub fn discover_agents() -> Vec<AgentInfo> {
         }
     }
 
+    // Crush's user skills directory is platform-specific, not a project scan path.
+    if let Some(path) = crush_config_dir(home.as_deref()).filter(|path| path.is_dir()) {
+        agents.push(AgentInfo {
+            name: CRUSH_NAME,
+            path,
+            skills_subdir: "skills",
+        });
+    }
+
     agents
 }
 
@@ -76,6 +122,7 @@ pub fn known_agent_names() -> String {
     KNOWN_AGENTS
         .iter()
         .map(|(name, _, _)| *name)
+        .chain(std::iter::once(CRUSH_NAME))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -111,6 +158,7 @@ mod tests {
         assert!(names.contains(".warp"));
         assert!(names.contains(".cline"));
         assert!(names.contains(".antigravity"));
+        assert!(names.contains(".crush"));
     }
 
     #[test]

@@ -9,6 +9,8 @@ For architecture, CLI reference, supported agents, and skill/tap formats, see `d
 
 Global external discovery reads `~/.agents/skills` and agent directories. `external scan --project <DIR>` only reports project skills; it must not open or migrate the global database. See [External skill discovery](docs/external-skill-discovery.md).
 
+Crush (`.crush`) uses a platform-specific user directory. Discover it separately from the home-relative agent paths used by project scans. Do not use Claude, project `.crush` directories, or `CRUSH_SKILLS_DIR` as substitutes. See [Supported agents](docs/architecture.md#supported-agents).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)

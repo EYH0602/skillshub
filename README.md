@@ -236,6 +236,11 @@ Skillshub automatically detects and links to these coding agents:
 | Warp     | `~/.warp`      | `~/.warp/skills`      |
 | Cline    | `~/.cline`     | `~/.cline/skills`     |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` |
+| Crush    | `~/.config/crush` (Unix default) | `~/.config/crush/skills` (Unix default) |
+
+Skillshub detects Crush as `.crush` when its user directory already exists. On Unix, an absolute `XDG_CONFIG_HOME` sets the directory to `$XDG_CONFIG_HOME/crush`. On Windows, Skillshub uses `%LOCALAPPDATA%\crush` or falls back to `%USERPROFILE%\AppData\Local\crush`.
+
+`skillshub link` writes to the `skills` subdirectory even if Claude is also detected. Skillshub does not use a project's `.crush/skills` directory or the `CRUSH_SKILLS_DIR` override for linking.
 
 ## GitHub API & Authentication
 
