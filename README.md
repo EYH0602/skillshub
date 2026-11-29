@@ -127,9 +127,10 @@ skillshub tap add user/repo --branch dev
 # Update tap registries (re-discover skills)
 skillshub tap update                        # Update all taps
 skillshub tap update anthropics/skills      # Update specific tap
+skillshub tap update anthropics/skills --install-new  # Install new skills found during this refresh
 skillshub tap update --prune                # Also uninstall installed skills that were renamed/removed upstream
 
-# Install all skills from a specific tap
+# Install every missing skill from a specific tap
 skillshub tap install-all anthropics/skills
 
 # Remove a tap (also uninstalls all its skills)
@@ -138,6 +139,8 @@ skillshub tap remove vercel-labs/agent-skills
 # Remove a tap but keep its installed skills
 skillshub tap remove vercel-labs/agent-skills --keep-skills
 ```
+
+`--install-new` requires a tap name. It installs skills that were absent from the tap's previous cached registry and are not already installed. If there is no previous cache, the refresh saves one and installs nothing. A plain refresh also advances the cache, so it can use up the set of new skills. To retry an install that failed, run `skillshub install <tap>/<skill>`. Use `skillshub tap install-all <tap>` to install all missing skills, including older ones.
 
 If a skill disappears from its tap, a plain update leaves the installed copy and its links in place. Use `--prune` to uninstall it. Skillshub also tries to remove matching agent symlinks. See [Pruning Orphaned Skills](docs/prune-orphaned-skills.md#behavior).
 

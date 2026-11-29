@@ -37,6 +37,7 @@ cargo run -- list
 cargo run -- install EYH0602/skillshub/using-skillshub
 cargo run -- update --prune
 cargo run -- tap update --prune
+cargo run -- tap update owner/repo --install-new
 cargo run -- prune
 cargo run -- prune owner/repo --dry-run
 cargo run -- link
@@ -48,6 +49,8 @@ cargo run -- doctor
 cargo run -- tui
 cargo run -- completions bash
 ```
+
+`tap update <tap> --install-new` compares the refreshed registry with the previous cache. With no cache it installs nothing. The refresh advances the cache even if an install fails; retry with `skillshub install <tap>/<skill>`. Use `tap install-all <tap>` for all missing skills.
 
 ### Planning
 
