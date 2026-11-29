@@ -11,6 +11,9 @@ mod common;
 use common::{db_with_default_tap, skill_md, TestEnv};
 use serial_test::serial;
 use std::fs;
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
 
 /// Helper to create a skill and return the link name
 fn create_test_skill(env: &TestEnv, tap: &str, name: &str) -> std::path::PathBuf {
@@ -349,4 +352,143 @@ fn test_antigravity_agent_linking() {
     assert!(env.is_symlink(&link_path));
     let target = fs::read_link(&link_path).unwrap();
     assert_eq!(target, skill_dir);
+}
+
+#[cfg(windows)]
+const CRUSH_CONFIG_ENV: &str = "LOCALAPPDATA";
+#[cfg(not(windows))]
+const CRUSH_CONFIG_ENV: &str = "XDG_CONFIG_HOME";
+#[cfg(windows)]
+const CRUSH_DEFAULT_DIR: &str = r"AppData\Local\crush";
+#[cfg(not(windows))]
+const CRUSH_DEFAULT_DIR: &str = ".config/crush";
+
+fn run_crush_test_cli(project: &Path, config_override: Option<&Path>, args: &[&str]) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_skillshub"));
+    cmd.env("SKILLSHUB_TEST_HOME", project.join("home"))
+        .env("CRUSH_SKILLS_DIR", project.join("overridden-skills"))
+        .current_dir(project)
+        .args(args);
+    match config_override {
+        Some(root) => cmd.env(CRUSH_CONFIG_ENV, root),
+        None => cmd.env_remove(CRUSH_CONFIG_ENV),
+    };
+    let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn crush_discovers_default_user_config() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path();
+    let default = project.join("home").join(CRUSH_DEFAULT_DIR);
+    fs::create_dir_all(&default).unwrap();
+    fs::create_dir_all(project.join("relative").join("crush")).unwrap();
+    let expected = format!("~/{}", Path::new(CRUSH_DEFAULT_DIR).join("skills").display());
+
+    for config in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+        let output = run_crush_test_cli(project, config, &["agents"]);
+        assert!(output.contains(&expected), "{output}");
+        assert!(output.contains(".crush"), "{output}");
+    }
+    assert!(!default.join("skills").exists());
+}
+
+#[test]
+fn crush_discovers_absolute_config_override() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path();
+    let home = project.join("home");
+    let config = home.join("custom-config");
+    let custom = config.join("crush");
+    fs::create_dir_all(&custom).unwrap();
+    fs::create_dir_all(home.join(CRUSH_DEFAULT_DIR)).unwrap();
+
+    let output = run_crush_test_cli(project, Some(&config), &["agents"]);
+    let expected = format!("~/{}", custom.join("skills").strip_prefix(&home).unwrap().display());
+    assert!(output.contains(&expected), "{output}");
+    assert!(output.contains(".crush"), "{output}");
+    assert!(!output.contains(&format!("~/{CRUSH_DEFAULT_DIR}")), "{output}");
+    assert!(!custom.join("skills").exists());
+}
+
+#[test]
+fn crush_ignores_config_override_outside_test_home() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path();
+    let home = project.join("home");
+    let default = home.join(CRUSH_DEFAULT_DIR);
+    let outside = project.join("outside-config");
+    fs::create_dir_all(&default).unwrap();
+    fs::create_dir_all(outside.join("crush")).unwrap();
+
+    let overrides = [outside.clone(), home.join("..").join("outside-config")];
+    #[cfg(unix)]
+    let overrides = {
+        let alias = home.join("linked-config");
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+        overrides.into_iter().chain([alias])
+    };
+    let expected = format!("~/{}", Path::new(CRUSH_DEFAULT_DIR).join("skills").display());
+
+    for config in overrides {
+        let output = run_crush_test_cli(project, Some(&config), &["agents"]);
+        assert!(output.contains(&expected), "{output}");
+        let output = run_crush_test_cli(project, Some(&config), &["link"]);
+        assert!(output.contains(".crush (linked 0)"), "{output}");
+        assert!(default.join("skills").is_dir());
+        assert!(!outside.join("crush").join("skills").exists());
+    }
+}
+
+#[test]
+fn crush_does_not_create_missing_config_or_use_other_paths() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path();
+    let config = project.join("home").join("missing-config");
+    let home = project.join("home");
+    for path in [home.join(".crush"), home.join(CRUSH_DEFAULT_DIR)] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let doc = skill_md("ignored-skill", "Not a Skillshub link target");
+    for path in [".crush/skills/ignored-skill", "overridden-skills/ignored-skill"] {
+        let dir = project.join(path);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), &doc).unwrap();
+    }
+
+    for command in ["agents", "link"] {
+        let output = run_crush_test_cli(project, Some(&config), &[command]);
+        assert!(output.contains("No coding agents found."), "{output}");
+        assert!(output.contains(".crush"), "{output}");
+        assert!(!config.exists());
+    }
+    let output = run_crush_test_cli(project, Some(&config), &["external", "scan", "--project", "."]);
+    assert!(output.contains("No external project skills found"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn crush_links_managed_skills_alongside_claude() {
+    let temp = TempDir::new().unwrap();
+    let project = temp.path();
+    let home = project.join("home");
+    let claude = home.join(".claude");
+    let crush = home.join(CRUSH_DEFAULT_DIR);
+    for dir in [&claude, &crush] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let installed = home.join(".skillshub/skills/example/tap/crush-test-skill");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("SKILL.md"), skill_md("crush-test-skill", "Test skill")).unwrap();
+
+    let output = run_crush_test_cli(project, None, &["link"]);
+    assert!(output.contains(".claude (linked 1)"), "{output}");
+    assert!(output.contains(".crush (linked 1)"), "{output}");
+    for dir in [claude, crush] {
+        let link = dir.join("skills/crush-test-skill");
+        assert_eq!(fs::read_link(&link).unwrap(), installed);
+        assert!(link.join("SKILL.md").is_file());
+    }
 }
