@@ -21,19 +21,33 @@ pub fn link_to_agents() -> Result<()> {
 
     let skills_dir_canonical = skills_dir.canonicalize().unwrap_or_else(|_| skills_dir.clone());
     let shared_dir = global_shared_skills_dir();
-    let new_external = discover_external_skills(&agents, &mut db, shared_dir.as_deref())?;
+    let discovery = discover_external_skills(&agents, &mut db, shared_dir.as_deref())?;
 
-    if !new_external.is_empty() {
+    if !discovery.removed.is_empty() {
+        println!(
+            "{} Removed {} stale external skill(s)",
+            "=>".green().bold(),
+            discovery.removed.len()
+        );
+        for ext in &discovery.removed {
+            println!("  {} {} (was from {})", "-".red(), ext.name, ext.source_agent);
+        }
+    }
+
+    if !discovery.added.is_empty() {
         println!(
             "{} Discovered {} new external skill(s)",
             "=>".green().bold(),
-            new_external.len()
+            discovery.added.len()
         );
-        for name in &new_external {
+        for name in &discovery.added {
             if let Some(ext) = db.external.get(name) {
                 println!("  {} {} (from {})", "+".green(), name, ext.source_agent);
             }
         }
+    }
+
+    if !discovery.is_empty() {
         save_db(&db)?;
     }
 

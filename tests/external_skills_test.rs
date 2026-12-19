@@ -385,3 +385,91 @@ fn link_continues_past_dangling_external_symlink() {
         live_doc
     );
 }
+
+#[test]
+#[serial]
+fn external_scan_ignores_non_skill_dirs_and_prunes_removed_skills() {
+    let env = TestEnv::new();
+    let run_cli = |args: &[&str]| -> String {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skillshub"))
+            .env("SKILLSHUB_TEST_HOME", &env.home_dir)
+            .current_dir(&env.home_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let claude_skills = env.create_agent_with_skills(".claude", "skills");
+
+    // Non-skill directory inside an agent's skills dir (no SKILL.md)
+    let non_skill_dir = claude_skills.join(".trash");
+    fs::create_dir_all(&non_skill_dir).unwrap();
+    fs::write(non_skill_dir.join("deleted.txt"), "junk").unwrap();
+
+    // Valid external skill with SKILL.md
+    let valid_skill = env.create_external_skill(
+        &claude_skills,
+        "valid-skill",
+        &skill_md("valid-skill", "A real external skill"),
+    );
+
+    run_cli(&["external", "scan"]);
+    let listed = run_cli(&["external", "list"]);
+    assert!(listed.contains("valid-skill"), "{listed}");
+    assert!(!listed.contains(".trash"), "{listed}");
+
+    // Remove the valid external skill and re-scan
+    fs::remove_dir_all(&valid_skill).unwrap();
+    let scan_after_remove = run_cli(&["external", "scan"]);
+    assert!(
+        scan_after_remove.contains("Removed 1 stale external skill(s)"),
+        "{scan_after_remove}"
+    );
+    assert!(scan_after_remove.contains("valid-skill"), "{scan_after_remove}");
+
+    let listed_after = run_cli(&["external", "list"]);
+    assert!(!listed_after.contains("valid-skill"), "{listed_after}");
+}
+
+#[test]
+#[serial]
+fn link_persists_pruned_external_skills_even_without_agents() {
+    let env = TestEnv::new();
+    let run_cli = |args: &[&str]| -> String {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skillshub"))
+            .env("SKILLSHUB_TEST_HOME", &env.home_dir)
+            .current_dir(&env.home_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    // Track a skill from the global shared store with no agents present
+    let shared_skill = env.home_dir.join(".agents/skills/shared-stale");
+    fs::create_dir_all(&shared_skill).unwrap();
+    fs::write(
+        shared_skill.join("SKILL.md"),
+        skill_md("shared-stale", "Shared external skill"),
+    )
+    .unwrap();
+
+    run_cli(&["external", "scan"]);
+    let listed = run_cli(&["external", "list"]);
+    assert!(listed.contains("shared-stale"), "{listed}");
+
+    // Remove the source and run `skillshub link` while still having no agents
+    fs::remove_dir_all(&shared_skill).unwrap();
+    let link_output = run_cli(&["link"]);
+    assert!(
+        link_output.contains("Removed 1 stale external skill(s)"),
+        "{link_output}"
+    );
+    assert!(link_output.contains("No coding agents found."), "{link_output}");
+
+    let listed_after = run_cli(&["external", "list"]);
+    assert!(!listed_after.contains("shared-stale"), "{listed_after}");
+}
