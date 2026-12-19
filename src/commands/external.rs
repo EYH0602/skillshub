@@ -79,23 +79,35 @@ pub fn external_scan() -> Result<()> {
         agents.len()
     );
 
-    let new_external = discover_external_skills(&agents, &mut db, shared_dir.as_deref())?;
+    let discovery = discover_external_skills(&agents, &mut db, shared_dir.as_deref())?;
 
-    if new_external.is_empty() {
+    if discovery.is_empty() {
         println!(
-            "{} No new external skills discovered. Total tracked: {}",
+            "{} No external skill changes. Total tracked: {}",
             "Info:".cyan(),
             db.external.len()
         );
     } else {
-        println!(
-            "{} Discovered {} new external skill(s):",
-            "=>".green().bold(),
-            new_external.len()
-        );
-        for name in &new_external {
-            if let Some(ext) = db.external.get(name) {
-                println!("  {} {} (from {})", "+".green(), name, ext.source_agent);
+        if !discovery.removed.is_empty() {
+            println!(
+                "{} Removed {} stale external skill(s):",
+                "=>".green().bold(),
+                discovery.removed.len()
+            );
+            for ext in &discovery.removed {
+                println!("  {} {} (was from {})", "-".red(), ext.name, ext.source_agent);
+            }
+        }
+        if !discovery.added.is_empty() {
+            println!(
+                "{} Discovered {} new external skill(s):",
+                "=>".green().bold(),
+                discovery.added.len()
+            );
+            for name in &discovery.added {
+                if let Some(ext) = db.external.get(name) {
+                    println!("  {} {} (from {})", "+".green(), name, ext.source_agent);
+                }
             }
         }
         save_db(&db)?;
@@ -166,17 +178,49 @@ fn visit_directories(root: &Path, mut visit: impl FnMut(fs::DirEntry)) -> Result
     Ok(())
 }
 
+pub(super) struct ExternalDiscovery {
+    pub added: Vec<String>,
+    pub removed: Vec<ExternalSkill>,
+}
+
+impl ExternalDiscovery {
+    pub(super) fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
+
 pub(super) fn discover_external_skills(
     agents: &[AgentInfo],
     db: &mut Database,
     shared_dir: Option<&Path>,
-) -> Result<Vec<String>> {
-    let mut new_external = Vec::new();
+) -> Result<ExternalDiscovery> {
     let managed_names: HashSet<&str> = db.installed.values().map(|skill| skill.skill.as_str()).collect();
+
+    // Prune stale or now-managed entries before scanning so another valid
+    // source (e.g. the shared store) can be re-discovered in the same call.
+    let stale_names: Vec<String> = db
+        .external
+        .iter()
+        .filter(|(name, skill)| {
+            managed_names.contains(name.as_str())
+                || !fs::symlink_metadata(&skill.source_path).is_ok_and(|metadata| metadata.is_dir())
+                || !has_skill_file(&skill.source_path)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut removed = Vec::with_capacity(stale_names.len());
+    for name in stale_names {
+        if let Some(skill) = db.external.remove(&name) {
+            removed.push(skill);
+        }
+    }
+    removed.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut added = Vec::new();
     let mut scan = |root: &Path, source: &str| {
         visit_directories(root, |entry| {
             let path = entry.path();
-            if source == SHARED_SKILLS_SOURCE && !has_skill_file(&path) {
+            if !has_skill_file(&path) {
                 return;
             }
             let source_path = path.canonicalize().unwrap_or(path);
@@ -199,7 +243,7 @@ pub(super) fn discover_external_skills(
                     discovered_at: Utc::now(),
                 },
             );
-            new_external.push(name);
+            added.push(name);
         })
     };
 
@@ -209,7 +253,7 @@ pub(super) fn discover_external_skills(
     for agent in agents {
         scan(&agent.path.join(agent.skills_subdir), agent.name)?;
     }
-    Ok(new_external)
+    Ok(ExternalDiscovery { added, removed })
 }
 
 /// List project skills without reading or updating global state.
@@ -285,9 +329,9 @@ mod tests {
     fn test_discover_external_skills_empty() {
         let temp = TempDir::new().unwrap();
         let mut db = Database::default();
-        let new_external = discover_external_skills(&[], &mut db, Some(temp.path())).unwrap();
+        let discovery = discover_external_skills(&[], &mut db, Some(temp.path())).unwrap();
 
-        assert!(new_external.is_empty());
+        assert!(discovery.is_empty());
         assert!(db.external.is_empty());
     }
 
@@ -308,11 +352,151 @@ mod tests {
         }];
 
         let mut db = Database::default();
-        let new_external = discover_external_skills(&agents, &mut db, None).unwrap();
-        assert_eq!(new_external, ["my-external-skill"]);
+        let discovery = discover_external_skills(&agents, &mut db, None).unwrap();
+        assert_eq!(discovery.added, ["my-external-skill"]);
+        assert!(discovery.removed.is_empty());
         assert_eq!(
             db.external["my-external-skill"].source_path,
             external_skill_path.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn agent_dir_without_skill_md_is_ignored() {
+        let temp = TempDir::new().unwrap();
+        let agent = AgentInfo {
+            name: ".codex",
+            path: temp.path().join(".codex"),
+            skills_subdir: "skills",
+        };
+        let skills_path = agent.path.join(agent.skills_subdir);
+        let non_skill = skills_path.join(".system");
+        fs::create_dir_all(&non_skill).unwrap();
+        fs::write(non_skill.join("notes.txt"), "not a skill").unwrap();
+        create_skill_dir(&skills_path.join("valid-skill"));
+
+        let mut db = Database::default();
+        let discovery = discover_external_skills(&[agent], &mut db, None).unwrap();
+
+        assert_eq!(discovery.added, ["valid-skill"]);
+        assert!(discovery.removed.is_empty());
+        assert!(!db.external.contains_key(".system"));
+        assert!(db.external.contains_key("valid-skill"));
+    }
+
+    #[test]
+    fn prunes_tracked_entry_when_source_dir_deleted() {
+        let temp = TempDir::new().unwrap();
+        let agent = AgentInfo {
+            name: ".claude",
+            path: temp.path().join(".claude"),
+            skills_subdir: "skills",
+        };
+        let skill_dir = agent.path.join(agent.skills_subdir).join("gone-skill");
+        create_skill_dir(&skill_dir);
+
+        let mut db = Database::default();
+        let first = discover_external_skills(std::slice::from_ref(&agent), &mut db, None).unwrap();
+        assert_eq!(first.added, ["gone-skill"]);
+
+        fs::remove_dir_all(&skill_dir).unwrap();
+        let second = discover_external_skills(&[agent], &mut db, None).unwrap();
+
+        assert!(second.added.is_empty());
+        assert_eq!(second.removed.len(), 1);
+        assert_eq!(second.removed[0].name, "gone-skill");
+        assert_eq!(second.removed[0].source_agent, ".claude");
+        assert!(!db.external.contains_key("gone-skill"));
+    }
+
+    #[test]
+    fn prunes_tracked_entry_when_skill_md_removed() {
+        let temp = TempDir::new().unwrap();
+        let agent = AgentInfo {
+            name: ".claude",
+            path: temp.path().join(".claude"),
+            skills_subdir: "skills",
+        };
+        let skill_dir = agent.path.join(agent.skills_subdir).join("missing-manifest");
+        create_skill_dir(&skill_dir);
+
+        let mut db = Database::default();
+        discover_external_skills(std::slice::from_ref(&agent), &mut db, None).unwrap();
+
+        fs::remove_file(skill_dir.join("SKILL.md")).unwrap();
+        let discovery = discover_external_skills(&[agent], &mut db, None).unwrap();
+
+        assert!(discovery.added.is_empty());
+        assert_eq!(discovery.removed.len(), 1);
+        assert_eq!(discovery.removed[0].name, "missing-manifest");
+        assert!(!db.external.contains_key("missing-manifest"));
+    }
+
+    #[test]
+    fn prunes_tracked_entry_when_now_installed() {
+        use crate::registry::models::InstalledSkill;
+
+        let temp = TempDir::new().unwrap();
+        let agent = AgentInfo {
+            name: ".claude",
+            path: temp.path().join(".claude"),
+            skills_subdir: "skills",
+        };
+        create_skill_dir(&agent.path.join(agent.skills_subdir).join("managed-now"));
+
+        let mut db = Database::default();
+        discover_external_skills(std::slice::from_ref(&agent), &mut db, None).unwrap();
+
+        db.installed.insert(
+            "owner/repo/managed-now".to_string(),
+            InstalledSkill {
+                tap: "owner/repo".to_string(),
+                skill: "managed-now".to_string(),
+                commit: None,
+                installed_at: Utc::now(),
+                source_url: None,
+                source_path: None,
+                gist_updated_at: None,
+            },
+        );
+
+        let discovery = discover_external_skills(&[agent], &mut db, None).unwrap();
+
+        assert!(discovery.added.is_empty());
+        assert_eq!(discovery.removed.len(), 1);
+        assert_eq!(discovery.removed[0].name, "managed-now");
+        assert!(!db.external.contains_key("managed-now"));
+    }
+
+    #[test]
+    fn prunes_stale_source_and_rediscovers_shared_copy_in_same_call() {
+        let temp = TempDir::new().unwrap();
+        let shared = temp.path().join(".agents/skills");
+        let agent = AgentInfo {
+            name: ".claude",
+            path: temp.path().join(".claude"),
+            skills_subdir: "skills",
+        };
+        let agent_skill = agent.path.join(agent.skills_subdir).join("migrated");
+        let shared_skill = shared.join("migrated");
+        create_skill_dir(&agent_skill);
+        create_skill_dir(&shared_skill);
+
+        let mut db = Database::default();
+        discover_external_skills(std::slice::from_ref(&agent), &mut db, None).unwrap();
+        assert_eq!(db.external["migrated"].source_agent, ".claude");
+
+        fs::remove_dir_all(&agent_skill).unwrap();
+        let discovery = discover_external_skills(&[agent], &mut db, Some(&shared)).unwrap();
+
+        assert_eq!(discovery.removed.len(), 1);
+        assert_eq!(discovery.removed[0].name, "migrated");
+        assert_eq!(discovery.removed[0].source_agent, ".claude");
+        assert_eq!(discovery.added, ["migrated"]);
+        assert_eq!(db.external["migrated"].source_agent, SHARED_SKILLS_SOURCE);
+        assert_eq!(
+            db.external["migrated"].source_path,
+            shared_skill.canonicalize().unwrap()
         );
     }
 
@@ -333,10 +517,9 @@ mod tests {
 
         create_skill_dir(&agent_skills.join("new-skill"));
         create_skill_dir(&shared.join("new-skill"));
-        assert_eq!(
-            discover_external_skills(&[agent], &mut db, Some(&shared)).unwrap(),
-            ["new-skill"]
-        );
+        let discovery = discover_external_skills(&[agent], &mut db, Some(&shared)).unwrap();
+        assert_eq!(discovery.added, ["new-skill"]);
+        assert!(discovery.removed.is_empty());
         assert_eq!(
             db.external["tracked"].source_path,
             agent_skills.join("tracked").canonicalize().unwrap()
