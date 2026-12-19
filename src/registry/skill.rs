@@ -426,7 +426,7 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
     Ok(())
 }
 
-fn bundled_skill_source(skill_name: &str) -> Option<PathBuf> {
+pub(super) fn bundled_skill_source(skill_name: &str) -> Option<PathBuf> {
     let source = get_embedded_skills_dir().ok()?.join(skill_name);
     source.join("SKILL.md").is_file().then_some(source)
 }
@@ -456,7 +456,9 @@ fn install_from_clone(tap_name: &str, tap: &TapInfo, skill_path: &str, dest: &Pa
     Ok(git_head_sha(&clone_dir).ok())
 }
 
-fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path, replace_existing: bool) -> Result<()> {
+/// The directory of a skill in a tap clone. Fails if the path escapes the clone
+/// or has no SKILL.md.
+pub(super) fn checked_skill_source(clone_dir: &Path, skill_path: &str) -> Result<PathBuf> {
     let source = clone_dir.join(skill_path);
 
     // Path containment check
@@ -470,6 +472,11 @@ fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path, replac
     if !canonical_source.join("SKILL.md").exists() {
         anyhow::bail!("No SKILL.md found in '{}'", skill_path);
     }
+    Ok(source)
+}
+
+fn copy_skill_from_clone(clone_dir: &Path, skill_path: &str, dest: &Path, replace_existing: bool) -> Result<()> {
+    let source = checked_skill_source(clone_dir, skill_path)?;
 
     if replace_existing && dest.exists() {
         std::fs::remove_dir_all(dest)?;
