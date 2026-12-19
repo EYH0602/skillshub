@@ -69,7 +69,7 @@ The source repository and its Git metadata must be separate from the resolved ma
 - **`check_git()`** — Pre-flight check that git is installed. Called before any git operation.
 - **`git_clone()`** — Shallow clone (`--depth 1`) with optional branch. Uses `.status()` to stream git's progress output.
 - **`git_pull()`** — Fast-forward only pull.
-- **`ensure_clone()`** — Validates an existing clone (`.git` exists, `rev-parse HEAD` succeeds, remote URL matches, branch matches). Deletes and re-clones if any check fails.
+- **`ensure_clone()`** — Validates an existing clone (`.git` exists, `rev-parse HEAD` succeeds, the configured `remote.origin.url` matches before any `insteadOf` rewrite, branch matches). Deletes and re-clones if any check fails.
 - **`pull_or_reclone()`** — Attempts `git pull --ff-only`; on failure (force-push, diverged), deletes and re-clones. Clones are disposable caches.
 - **`git_head_sha()`** — Returns the short HEAD commit SHA.
 
@@ -91,7 +91,7 @@ Diagnostic checks: git health, clone integrity, installed skill files, orphan cl
 ## Breaking Changes (from 0.2.x)
 
 - **`@commit` specifier** produces a hard error for non-gist taps. Shallow clones cannot checkout arbitrary commits.
-- **Private repos** require git credential helpers or SSH keys (previously used `GITHUB_TOKEN`).
+- **Private repos** require `git` to authenticate on its own (previously used `GITHUB_TOKEN`). Clones always use `https://github.com/...`, so use an HTTPS credential helper or an `insteadOf` rewrite to SSH. See [Private repositories](../README.md#private-repositories).
 - **`git` is a hard requirement.** `check_git()` runs before any git operation.
 
 ## What Still Uses the GitHub API
