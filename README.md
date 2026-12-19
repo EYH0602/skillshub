@@ -295,7 +295,7 @@ export GITHUB_TOKEN=your_token_here
 
 ### Private repositories
 
-`tap add` and `add` take a GitHub repository as `owner/repo` or `https://github.com/...` (not `git@` or `ssh://`) and always clone it from `https://github.com/owner/repo`. Skillshub does not pass `GH_TOKEN` or `GITHUB_TOKEN` to `git`, so `git` must authenticate on its own. Choose one:
+`tap add` takes a GitHub repository as `owner/repo` or `https://github.com/...`, and `add` takes the `https://github.com/...` URL of a skill folder. Neither accepts `git@` or `ssh://`, and both clone from `https://github.com/owner/repo`. Skillshub does not pass `GH_TOKEN` or `GITHUB_TOKEN` to `git`, so `git` must authenticate on its own. Choose one:
 
 - **HTTPS:** set up a credential helper, for example with `gh auth setup-git`.
 - **SSH:** have `git` rewrite GitHub HTTPS URLs to SSH. This applies to every `git` command on your machine:
