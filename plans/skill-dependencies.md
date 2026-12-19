@@ -1,6 +1,6 @@
 # Plan: skill dependencies
 
-Status: proposal, waiting for human review. Nothing is implemented.
+Status: approved, implementation in progress.
 
 ## Problem
 
@@ -14,7 +14,8 @@ v1:
 - `install` also installs everything the skill needs, directly or indirectly. This is a graph walk with a visited set. There are no version constraints and no solver.
 - A missing tap is listed and added only after confirmation. A non-interactive run fails and prints the commands to run.
 - Two skills with the same bare name are an error when a dependency is involved, because agent links use the bare name.
-- `doctor` reports missing dependencies. `uninstall` warns when another installed skill still requires the target.
+- `doctor` reports missing dependencies. `uninstall`, `tap remove` and `prune` warn when another installed skill still requires the target.
+- `install --no-deps` installs only the requested skill.
 - Add the declaration to `write-doc`, in its own repository.
 
 Later: `update`, `prune`, autoremove, and a completeness check in `project sync`.
@@ -71,7 +72,10 @@ No upstream decision to follow yet:
 - The value must be a string that parses as a YAML sequence of strings.
 - Each item is exactly three segments, `owner/repo/skill`, using ASCII letters, digits, `-`, `_` and `.`. `owner/repo` must pass `is_valid_repo_id` and `skill` must pass `is_safe_skill_name`. `@commit` is rejected.
 - Duplicates and self-references are ignored.
-- These are errors, never silently skipped: a real list (the message says to add `|-`), a space-separated string, a bad item, and the key at the top level instead of under `metadata`.
+- A real YAML list under the key is accepted with a warning that suggests `|-`.
+- These are errors, never silently skipped: a space-separated string, a folded scalar that joined the items (`>`), a bad item, and the key at the top level instead of under `metadata`.
+- Read the key through `serde_yaml::Value`, not a typed field on `SkillMetadata`: a typed field would make a real list fail the strict parse and be reported as invalid YAML.
+- Check every segment for ASCII explicitly on the raw string. `is_valid_repo_id` accepts Unicode, `is_safe_skill_name` accepts Unicode and spaces, and `SkillId::parse` accepts two segments and strips `@commit`.
 - The lenient frontmatter fallback drops all of `metadata` (checked: an unquoted `: ` in `description` is enough to trigger it). If the fallback is used and the frontmatter has a `skillshub-requires:` line, report "invalid YAML, cannot read dependencies" instead of treating the skill as having none. Listing and linking keep working; installing it fails.
 
 ## Install behaviour
@@ -85,7 +89,13 @@ New module `src/registry/deps.rs` (`registry/skill.rs` is already over 1,800 lin
 3. A visited set ends cycles. The result is ordered dependencies first.
 4. If a skill is not in its tap's cached registry, fail, name the skill that requires it, and suggest `skillshub tap update <tap>`.
 
-Nothing is copied into the install directory until the whole walk and the name check succeed. The walk may clone a tap, which installs nothing.
+No skill is installed until the whole walk and the name check succeed. The walk may clone a tap, which installs nothing. A tap that the user already confirmed stays added even if a later prompt is declined.
+
+Self-references are dropped during the walk, where the owning skill is known.
+
+`--no-deps` skips the walk, the prompts and the clash check.
+
+v1 records `installed_as_dependency` (optional, default false) on skills pulled in by another skill. An explicit `install` or `add` of such a skill clears it.
 
 `install` on an already-installed skill now also installs its missing dependencies. This is the repair command that `doctor` prints.
 
@@ -104,6 +114,8 @@ The check runs before anything is copied and names both skills.
 - If it declares none: fail only when the clashing installed skill is required by another installed skill.
 - All other clashes keep today's behaviour (a warning at link time).
 
+`add` and `tap update --install-new` report a clash with a required skill as a warning, and `doctor` reports existing ones.
+
 A skill that skillshub does not manage, already sitting in an agent directory under the same name, is not covered: linking skips it as it does today.
 
 ### Partial failure
@@ -119,13 +131,14 @@ Entries cannot pin a commit, since git taps already reject `install x@commit`. A
 | Command | v1 |
 |---|---|
 | `install` | full dependency install |
-| `install-all`, `tap install-all`, `tap add --install`, `star-list --install` | full dependency install for each skill (they share `install_all_from_tap_internal`); one skill's failure is printed and the rest continue |
+| `install-all`, `tap install-all`, `tap add --install`, `star-list --install` | full dependency install for each skill (they share `install_all_from_tap_internal`); reload the database for each skill, walk dependencies of already-installed skills too, count every skill actually installed; one skill's failure is printed and the rest continue |
 | `add <url>`, `add <gist>`, `update`, `tap update --install-new` | report missing dependencies and print the `skillshub install <skill>` command that fixes them |
 | `project sync` | unchanged |
 
 ## Uninstall and doctor
 
-- `uninstall`, the TUI uninstall confirmation and `tap remove` warn: "`X` is required by `A`". They do not block. Skills being removed in the same operation are not listed as dependents.
+- `uninstall`, `prune` (including `--prune`), the TUI uninstall confirmation and `tap remove` warn: "`X` is required by `A`". They do not block. Skills being removed in the same operation are not listed as dependents.
+- `tap remove` reports once for the whole set, not once per skill. The TUI shows the warning before it asks for confirmation, in both delete flows.
 - `doctor` reads each installed `SKILL.md` and counts as issues: invalid declarations, and each missing dependency with the command `skillshub install <dependent>`.
 
 ## Security
@@ -154,7 +167,7 @@ Limits to state in the docs:
 5. Add the dependent warning to `uninstall_skill`, `remove_tap` (once for the whole set) and `commands/tui.rs`.
 6. Add the dependency check to `commands/doctor.rs`.
 7. Update `README.md`, `docs/cli-reference.md`, `CLAUDE.md` and `CHANGELOG.md`. Rewrite this plan as `docs/skill-dependencies.md` and delete it.
-8. In the `write-doc` repository (separate change): add the block shown above and run `skills-ref validate`. After pushing, on an existing machine run `skillshub tap update <tap>`, `skillshub update <tap>/write-doc`, `skillshub install <tap>/write-doc`.
+8. In the `write-doc` repository (separate change): add the block shown above and run `skills-ref validate`. After merging, on an existing machine run `skillshub update <tap>/write-doc` (it refreshes the tap), then `skillshub install <tap>/write-doc`.
 
 ## Tests
 
@@ -173,15 +186,18 @@ Finish with `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -
 ## Later phase
 
 - `update`: install newly declared dependencies, with the same confirmations.
-- `prune` and `--prune`: warn about dependents.
 - Autoremove: needs to know which skills were installed only as dependencies.
 - `project sync` completeness check, with no auto-install. `skillshub.yaml` entries have a bare `name`, `source`, `directory` and `revision`, so it first needs a rule for matching `owner/repo/skill` to an entry.
 
-## Open questions
+## Decisions
 
-1. Key name: `metadata.skillshub-requires` (recommended) or the shorter `metadata.requires`?
-2. Should a real YAML list under the key also be accepted? Recommended: no, one format, with an error that shows the fix.
-3. Should v1 record in `db.json` that a skill was installed as a dependency? Recommended: yes. It is one optional field, and autoremove cannot reconstruct it later.
-4. Should every bare-name clash become an error, including between skills with no dependencies? Recommended: no, that changes current behaviour.
-5. Should `add` install dependencies instead of only reporting them?
-6. Is a `--yes` flag wanted for adding taps in scripts? Recommended: not in v1.
+- Key: `metadata.skillshub-requires`.
+- A real list is accepted with a warning.
+- Interactive tap adding stays in v1. No `--yes` flag.
+- `update`, `add` and `--install-new` only report missing dependencies.
+- `prune` warnings and `--no-deps` are in v1.
+- Only clashes that involve a required skill or a dependency set are errors.
+
+## Engineering review
+
+Reviewed by a three-reviewer panel (Codex, Claude, Gemini). Their confirmed code findings are folded in above. The maintainer read the summary and said to start without annotating it, so the recommended answers became the decisions.
