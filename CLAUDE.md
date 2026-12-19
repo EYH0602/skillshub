@@ -11,6 +11,8 @@ Global external discovery reads `~/.agents/skills` and agent directories. `exter
 
 Crush (`.crush`) uses a platform-specific user directory. Discover it separately from the home-relative agent paths used by project scans. Do not use Claude, project `.crush` directories, or `CRUSH_SKILLS_DIR` as substitutes. See [Supported agents](docs/architecture.md#supported-agents).
 
+`install` also installs what `metadata.skillshub-requires` in SKILL.md names (`--no-deps` skips this) and asks before adding a tap. `add`, `update` and `--install-new` only report missing dependencies; removals only warn; `doctor` reports problems. The code is in `src/registry/deps/`. See [Skill dependencies](docs/skill-dependencies.md).
+
 `tap add --local <DIR> --name <owner/repo>` saves an absolute source path and uses a separate managed clone. Local taps read commits from the selected branch, never uncommitted worktree edits. See [Git-based taps](docs/git-based-taps.md#local-git-sources).
 
 `project sync` installs pins from the Git repository root's `skillshub.yaml` into `.agents/skills`. `project list` reports only installed skills this project manages. Both bypass global migration and never link to agents. See [Project skills](docs/project-skills.md).
@@ -42,6 +44,7 @@ cargo run -- tap add owner/repo --branch dev
 cargo run -- tap add --local /path/to/skills-repo --name local/my-skills --branch dev --install
 cargo run -- list
 cargo run -- install EYH0602/skillshub/using-skillshub
+cargo run -- install --no-deps EYH0602/skillshub/using-skillshub
 cargo run -- update --prune
 cargo run -- tap update --prune
 cargo run -- tap update owner/repo --install-new

@@ -10,14 +10,14 @@ use tabled::{
 use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
-use super::deps::is_interrupt;
+use super::deps::{is_interrupt, report_dependencies, terminal_installer, warn_removal, Installer, MissingTap};
 use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
     discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
     parse_github_url, parse_star_list_url,
 };
 use super::models::{Database, SkillEntry, SkillId, TapInfo, TapRegistry, TapSourceKind};
-use super::skill::{install_new_from_tap, remove_installed_skill_files};
+use super::skill::{install_all_from_tap, install_new_from_tap, install_taps_with, remove_installed_skill_files};
 use crate::commands::link_to_agents;
 use crate::paths::{
     canonical_managed_root, check_local_managed_dir, get_skills_install_dir, get_skillshub_home, get_tap_clone_dir,
@@ -43,6 +43,11 @@ pub struct TapRow {
 
 /// Add a new tap from a GitHub URL
 pub fn add_tap(url: &str, branch: Option<&str>, install: bool) -> Result<()> {
+    add_tap_then(url, branch, install.then_some(install_all_from_tap))
+}
+
+/// `add_tap`, handing the new tap's name to `install` to install its skills.
+fn add_tap_then(url: &str, branch: Option<&str>, install: Option<impl FnOnce(&str) -> Result<()>>) -> Result<()> {
     let github_url = parse_github_url(url)?;
     let effective_branch = branch.or(github_url.branch.as_deref());
     let kind = if is_gist_url(url) {
@@ -80,6 +85,7 @@ pub(crate) fn add_local_tap(path: &Path, name: &str, branch: Option<&str>, insta
     if super::migration::needs_migration()? {
         super::migration::migrate_old_installations()?;
     }
+    let install = install.then_some(install_all_from_tap);
     add_tap_from_source(name, source.to_owned(), TapSourceKind::LocalGit, branch, install)
 }
 
@@ -96,7 +102,7 @@ fn add_tap_from_source(
     source: String,
     kind: TapSourceKind,
     branch: Option<&str>,
-    install: bool,
+    install: Option<impl FnOnce(&str) -> Result<()>>,
 ) -> Result<()> {
     let mut db = db::init_db()?;
 
@@ -175,7 +181,7 @@ fn add_tap_from_source(
     );
 
     // Show available skills (only if not installing)
-    if !install && !registry.skills.is_empty() {
+    if install.is_none() && !registry.skills.is_empty() {
         println!("\n  Available skills:");
         for (name, entry) in registry.skills.iter().take(10) {
             let desc = entry.description.as_deref().unwrap_or("No description");
@@ -187,9 +193,9 @@ fn add_tap_from_source(
     }
 
     // Install all skills if requested
-    if install && !registry.skills.is_empty() {
+    if let Some(install) = install.filter(|_| !registry.skills.is_empty()) {
         println!();
-        super::skill::install_all_from_tap(tap_name)?;
+        install(tap_name)?;
     }
 
     Ok(())
@@ -197,6 +203,22 @@ fn add_tap_from_source(
 
 /// Remove a tap, optionally keeping its installed skills
 pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
+    let mut removed = Vec::new();
+    let result = remove_tap_and_record(name, keep_skills, &mut removed);
+    // Once for the whole set, including what went before a failure.
+    if !removed.is_empty() {
+        warn_removal(&db::load_db()?, &removed)?;
+    }
+    result
+}
+
+/// `remove_tap` with its skills, for a caller that has already shown what that breaks.
+pub(crate) fn remove_tap_already_warned(name: &str) -> Result<()> {
+    remove_tap_and_record(name, false, &mut Vec::new())
+}
+
+/// Remove a tap, adding each skill it uninstalls to `removed`.
+fn remove_tap_and_record(name: &str, keep_skills: bool, removed: &mut Vec<String>) -> Result<()> {
     let mut db = db::init_db()?;
 
     // Check if tap exists
@@ -236,12 +258,16 @@ pub fn remove_tap(name: &str, keep_skills: bool) -> Result<()> {
                 name
             );
 
+            let install_dir = get_skills_install_dir()?;
             for full_name in &skill_names {
-                super::skill::uninstall_skill(full_name)?;
+                let skill_id = SkillId::parse(full_name)
+                    .with_context(|| format!("Invalid skill name '{}'. Use format: tap/skill", full_name))?;
+                remove_installed_skill_files(&mut db, &install_dir, &skill_id)?;
+                // Saved one at a time, so that a failure loses no earlier removal.
+                db::save_db(&db)?;
+                println!("{} Uninstalled '{}'", "✓".green(), full_name);
+                removed.push(full_name.clone());
             }
-
-            // Re-init db since uninstall_skill saves after each removal
-            db = db::init_db()?;
         }
     }
 
@@ -378,7 +404,8 @@ pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<
         None => db.taps.keys().cloned().collect(),
     };
 
-    let mut installed_count = 0;
+    let mut added = Vec::new();
+    let mut pruned = Vec::new();
     for tap_name in taps_to_update {
         let tap = db.taps.get_mut(&tap_name).unwrap();
 
@@ -426,7 +453,10 @@ pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<
                                 skill: skill.clone(),
                             };
                             match remove_installed_skill_files(&mut db, &install_dir, &skill_id) {
-                                Ok(()) => println!("      {} {}/{}", "-".red(), tap_name, skill),
+                                Ok(()) => {
+                                    println!("      {} {}/{}", "-".red(), tap_name, skill);
+                                    pruned.push(skill_id.full_name());
+                                }
                                 Err(e) => {
                                     println!("      {} failed to prune {}/{}: {}", "✗".red(), tap_name, skill, e)
                                 }
@@ -453,13 +483,13 @@ pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<
                             tap_name
                         );
                     } else {
-                        installed_count += install_new_from_tap(
+                        added.extend(install_new_from_tap(
                             &mut db,
                             &install_dir,
                             &tap_name,
                             &result.clone_dir,
                             &result.new_skills,
-                        );
+                        ));
                     }
                 }
             }
@@ -470,11 +500,12 @@ pub fn update_tap(name: Option<&str>, prune: bool, install_new: bool) -> Result<
     }
 
     db::save_db(&db)?;
-    if installed_count > 0 {
-        link_to_agents()?;
-    }
+    let linked = if added.is_empty() { Ok(()) } else { link_to_agents() };
 
-    Ok(())
+    warn_removal(&db, &pruned)?;
+    report_dependencies(&db, &added, &added, &pruned)?;
+
+    linked
 }
 
 /// Result of updating a single tap, describing what changed
@@ -667,11 +698,27 @@ pub fn import_star_list(url: &str, install: bool) -> Result<()> {
 
     println!("  {} Found {} repositories", "✓".green(), repos.len());
 
+    add_star_repos(&repos, &configured, install, &mut terminal_installer())
+}
+
+/// Add each repository of a star list as a tap. `configured` holds the taps that
+/// existed before the run. One installer serves the whole run, so that a tap is
+/// asked about only once.
+pub(super) fn add_star_repos<C, A>(
+    repos: &[String],
+    configured: &HashMap<String, TapInfo>,
+    install: bool,
+    installer: &mut Installer<C, A>,
+) -> Result<()>
+where
+    C: FnMut(&[MissingTap]) -> Result<bool>,
+    A: FnMut(&str) -> Result<()>,
+{
     let mut added = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
 
-    for repo in &repos {
+    for repo in repos {
         // Reload DB each iteration since add_tap() modifies it internally
         let db = db::init_db()?;
         let exists = db.taps.contains_key(repo);
@@ -683,10 +730,11 @@ pub fn import_star_list(url: &str, install: bool) -> Result<()> {
         }
 
         println!();
+        let mut install_repo = |tap: &str| install_taps_with(installer, &[tap.to_string()]);
         let result = if exists {
-            super::skill::install_all_from_tap(repo)
+            install_repo(repo)
         } else {
-            add_tap(repo, None, install)
+            add_tap_then(repo, None, install.then_some(install_repo))
         };
         match result {
             Ok(()) => {

@@ -10,7 +10,7 @@ use tabled::{
 };
 
 use super::db::{self, DEFAULT_TAP_NAME};
-use super::deps::{link_installed, terminal_installer};
+use super::deps::{link_installed, report_dependencies, terminal_installer, warn_removal, Installer, MissingTap};
 use super::git::{ensure_clone, git_head_sha};
 use super::github::{discover_skills_from_gist, fetch_gist, is_gist_url, parse_gist_url, parse_github_url};
 use super::models::{Database, InstalledSkill, SkillId, TapInfo, TapSourceKind};
@@ -174,11 +174,11 @@ pub(super) fn install_new_from_tap(
     tap_name: &str,
     clone_dir: &Path,
     new_skills: &[String],
-) -> usize {
+) -> Vec<String> {
     let tap = &db.taps[tap_name];
     let registry = tap.cached_registry.as_ref().unwrap();
     let mut commit = None;
-    let mut installed_count = 0;
+    let mut added = Vec::new();
 
     for skill_name in new_skills {
         let full_name = format!("{tap_name}/{skill_name}");
@@ -201,11 +201,11 @@ pub(super) fn install_new_from_tap(
         let commit = commit.get_or_insert_with(|| git_head_sha(clone_dir).ok()).clone();
         let installed = tap_install_record(tap_name, skill_name, commit, &tap.url, skill_path);
         println!("    {} Installed '{}' to {}", "✓".green(), full_name, dest.display());
+        added.push(full_name.clone());
         db.installed.insert(full_name, installed);
-        installed_count += 1;
     }
 
-    installed_count
+    added
 }
 
 fn tap_install_record(
@@ -275,7 +275,7 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
             "Use '{}' to update it.",
             format!("skillshub update {}", full_name).bold()
         );
-        return Ok(());
+        return report_dependencies(&db, &[full_name], &[], &[]);
     }
 
     // Reject pinned commit SHAs for non-gist taps — git clone -b cannot checkout a SHA
@@ -351,9 +351,11 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
     );
 
     // Auto-link to all agents
-    link_to_agents()?;
+    let linked = link_to_agents();
+    let added = [full_name];
+    report_dependencies(&db, &added, &added, &[])?;
 
-    Ok(())
+    linked
 }
 
 /// Add skill(s) from a GitHub Gist URL
@@ -396,10 +398,12 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
         db::add_tap(&mut db, &tap_name, tap_info);
     }
 
-    let mut installed_count = 0;
+    let mut added = Vec::new();
+    let mut affected = Vec::new();
 
     for (skill_name, content) in &skills {
         let full_name = format!("{}/{}", tap_name, skill_name);
+        affected.push(full_name.clone());
 
         // Check if already installed
         if db::is_skill_installed(&db, &full_name) {
@@ -429,18 +433,17 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
         };
 
         db::add_installed_skill(&mut db, &full_name, installed);
-        installed_count += 1;
 
         println!("{} Added '{}' from gist to {}", "✓".green(), full_name, dest.display());
+        added.push(full_name);
     }
 
     db::save_db(&db)?;
 
-    if installed_count > 0 {
-        link_to_agents()?;
-    }
+    let linked = if added.is_empty() { Ok(()) } else { link_to_agents() };
+    report_dependencies(&db, &affected, &added, &[])?;
 
-    Ok(())
+    linked
 }
 
 pub(super) const UNSUPPORTED_PIN: &str = "Pinned commits are not supported for git-based taps.";
@@ -552,7 +555,7 @@ pub fn uninstall_skill(full_name: &str) -> Result<()> {
 
     println!("{} Uninstalled '{}'", "✓".green(), skill_id.full_name());
 
-    Ok(())
+    warn_removal(&db, &[skill_id.full_name()])
 }
 
 /// Remove multiple installed skills, collecting per-skill results.
@@ -672,25 +675,30 @@ fn remove_agent_symlinks_in(agent_skill_dirs: &[PathBuf], link_name: &str, expec
 }
 
 /// Report a skill missing from a freshly checked tap or uninstall it if requested.
+/// Returns whether it was uninstalled.
 fn prune_or_report_missing(
     db: &mut Database,
     install_dir: &Path,
     installed: &InstalledSkill,
     skill_name: &str,
     prune: bool,
-) {
+) -> bool {
     if prune {
         let skill_id = SkillId {
             tap: installed.tap.clone(),
             skill: installed.skill.clone(),
         };
         match remove_installed_skill_files(db, install_dir, &skill_id) {
-            Ok(()) => println!("  {} {} (pruned, no longer in tap)", "-".red(), skill_name),
+            Ok(()) => {
+                println!("  {} {} (pruned, no longer in tap)", "-".red(), skill_name);
+                return true;
+            }
             Err(e) => println!("  {} {} (prune failed: {})", "✗".red(), skill_name, e),
         }
     } else {
         println!("  {} {} (no longer in tap)", "✗".red(), skill_name);
     }
+    false
 }
 
 /// Which skills an update run should target.
@@ -750,10 +758,11 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
     );
 
     let mut updated_count = 0;
+    let mut pruned = Vec::new();
     // Each Git tap is refreshed and scanned at most once, even if the refresh fails.
     let mut git_sources = HashMap::new();
 
-    for skill_name in skills_to_update {
+    for skill_name in skills_to_update.iter().cloned() {
         let installed = db.installed.get(&skill_name).unwrap().clone();
 
         // Handle gist-sourced skills separately
@@ -793,7 +802,8 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
                                     };
                                     match remove_installed_skill_files(&mut db, &install_dir, &skill_id) {
                                         Ok(()) => {
-                                            println!("  {} {} (pruned, no longer in gist)", "-".red(), skill_name)
+                                            println!("  {} {} (pruned, no longer in gist)", "-".red(), skill_name);
+                                            pruned.push(skill_name);
                                         }
                                         Err(e) => println!("  {} {} (prune failed: {})", "✗".red(), skill_name, e),
                                     }
@@ -842,7 +852,9 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
         let skill_path = match registry.skills.get(&installed.skill) {
             Some(e) => &e.path,
             None => {
-                prune_or_report_missing(&mut db, &install_dir, &installed, &skill_name, prune);
+                if prune_or_report_missing(&mut db, &install_dir, &installed, &skill_name, prune) {
+                    pruned.push(skill_name);
+                }
                 continue;
             }
         };
@@ -885,7 +897,8 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
 
     println!("\n{} {} skill(s) updated", "Done!".green().bold(), updated_count);
 
-    Ok(())
+    warn_removal(&db, &pruned)?;
+    report_dependencies(&db, &skills_to_update, &[], &pruned)
 }
 
 /// List all available and installed skills
@@ -1289,22 +1302,28 @@ pub fn install_all_from_tap(tap_name: &str) -> Result<()> {
     install_taps(&[tap_name.to_string()])
 }
 
-/// Shared by `install-all`, `tap install-all`, `tap add --install` and
-/// `star-list --install`
+/// Shared by `install-all`, `tap install-all` and `tap add --install`
 fn install_taps(taps: &[String]) -> Result<()> {
-    let mut installer = terminal_installer();
+    install_taps_with(&mut terminal_installer(), taps)
+}
+
+/// `install_taps` for a command that keeps one installer over several calls,
+/// which also remembers the taps that were declined or could not be added.
+pub(super) fn install_taps_with<C, A>(installer: &mut Installer<C, A>, taps: &[String]) -> Result<()>
+where
+    C: FnMut(&[MissingTap]) -> Result<bool>,
+    A: FnMut(&str) -> Result<()>,
+{
+    let before = installer.installed.len();
     let result = installer.install_taps(taps);
+    let installed = &installer.installed[before..];
 
     if result.is_ok() {
-        println!(
-            "\n{} Installed {} skills",
-            "Done!".green().bold(),
-            installer.installed.len()
-        );
+        println!("\n{} Installed {} skills", "Done!".green().bold(), installed.len());
     }
 
     // Auto-link to all agents (once after all installations)
-    link_installed(&installer.installed, result)
+    link_installed(installed, result)
 }
 
 #[cfg(test)]

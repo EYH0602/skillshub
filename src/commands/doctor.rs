@@ -3,6 +3,7 @@ use colored::Colorize;
 
 use crate::paths::{get_skills_install_dir, get_taps_clone_dir};
 use crate::registry::db;
+use crate::registry::deps::dependency_issues;
 use crate::registry::git;
 use crate::registry::models::SkillId;
 
@@ -107,6 +108,12 @@ pub fn run_doctor() -> Result<usize> {
                 }
             }
         }
+    }
+
+    // 5. Dependencies declared by installed skills
+    for issue in dependency_issues(&db)? {
+        println!("  {} {}", "\u{2717}".red(), issue);
+        issues += 1;
     }
 
     println!();

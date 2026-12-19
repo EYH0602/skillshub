@@ -78,8 +78,9 @@ skillshub list
 # Search for skills
 skillshub search python
 
-# Install a skill from a tap (format: owner/repo/skill)
+# Install a skill from a tap (format: owner/repo/skill), with the skills it requires
 skillshub install EYH0602/skillshub/using-skillshub
+skillshub install --no-deps EYH0602/skillshub/using-skillshub   # Only this skill
 
 # Show detailed info about a skill
 skillshub info EYH0602/skillshub/using-skillshub
@@ -102,6 +103,35 @@ skillshub tui
 # Install all skills from the default taps
 skillshub install-all
 ```
+
+### Skill Dependencies
+
+A skill can name the skills it needs in its `SKILL.md` frontmatter:
+
+```yaml
+metadata:
+  skillshub-requires: |-
+    - anthropics/skills/pdf
+    - EYH0602/skillshub/using-skillshub
+```
+
+Each line is a full `owner/repo/skill` name. The value is a block string (`|-`) holding a YAML list, so the frontmatter stays within the [Agent Skills specification](https://agentskills.io/specification).
+
+- **Install.** `install`, `install-all`, `tap install-all`, `tap add --install` and `star-list --install` also install everything a skill requires, directly or indirectly. `install --no-deps` installs only the named skill. Running `install` on an installed skill adds whatever it requires that is missing.
+- **New taps.** If a required skill is in a tap you have not added, `install` lists the taps and asks before adding them (default no). Without a terminal it installs nothing and prints the `skillshub tap add` commands.
+- **Name clashes.** Agents link skills by their short name. `install` fails if a skill with dependencies, or one of them, would share that name with another skill, or if any new skill would take the name of a required one.
+- **Reports.** `add`, `update` and `tap update --install-new` install no dependencies. They report what is missing and print the `skillshub install` command that fixes it. `add` and `--install-new` also warn when a new skill's name clashes with a required skill.
+- **Removal.** `uninstall`, `prune`, `--prune`, `tap remove` and the TUI warn when a remaining skill requires one being removed. They do not block.
+- **Check.** `skillshub doctor` reports unreadable declarations, missing dependencies and name clashes with required skills.
+
+Limits:
+
+- Skills from taps you have already added install without a prompt.
+- Dependency content is not pinned to a commit.
+- The terminal confirmation for a new tap prevents accidental additions. It does not stop a coding agent that runs the printed `tap add` commands itself.
+- Skillshub only makes sure dependencies are installed. The skill's own instructions must still tell the agent to use them.
+
+See [Skill dependencies](docs/skill-dependencies.md) for the exact rules. `project sync` does not read these declarations.
 
 ### Project Skills
 
@@ -328,7 +358,7 @@ Completions are generated from the CLI definition, so they are always in sync wi
 ## Diagnostics
 
 ```bash
-# Check git, tap clones, installed skills, and orphan clones
+# Check git, tap clones, installed skills, orphan clones, and skill dependencies
 skillshub doctor
 ```
 
@@ -353,6 +383,8 @@ license: MIT                # Optional, SPDX identifier
 metadata:                   # Optional nested block
   author: my-org
   version: "1.0"
+  skillshub-requires: |-    # Skills this one needs
+    - anthropics/skills/pdf
 ---
 
 # My Skill
@@ -369,6 +401,7 @@ Optional fields:
 - `license` - SPDX license identifier (e.g. `MIT`, `Apache-2.0`)
 - `metadata.author` - Author or organization name
 - `metadata.version` - Semantic version string (e.g. `"1.0"`)
+- `metadata.skillshub-requires` - Skills this one needs (see [Skill Dependencies](#skill-dependencies))
 
 The `license`, `metadata.author`, and `metadata.version` fields are displayed by `skillshub info` when present.
 

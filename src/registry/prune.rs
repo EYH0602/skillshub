@@ -13,6 +13,7 @@ use anyhow::{bail, Context, Result};
 use colored::Colorize;
 
 use super::db;
+use super::deps::warn_removal;
 use super::github::{discover_skills_from_gist, fetch_gist, is_safe_skill_name, GistResponse};
 use super::models::{Database, SkillId};
 use super::skill::remove_installed_skill_files;
@@ -162,13 +163,14 @@ pub fn prune_skills(tap_scope: Option<&str>, dry_run: bool) -> Result<()> {
 
         if dry_run {
             println!("\n{} Dry run: no changes made.", "!".yellow().bold());
+            warn_removal(&db, &candidates)?;
         } else {
             let install_dir = get_skills_install_dir()?;
-            let mut removed = 0usize;
+            let mut removed = Vec::new();
             for name in &candidates {
                 match SkillId::parse(name) {
                     Some(skill_id) => match remove_installed_skill_files(&mut db, &install_dir, &skill_id) {
-                        Ok(()) => removed += 1,
+                        Ok(()) => removed.push(name.clone()),
                         Err(e) => {
                             removal_failures += 1;
                             eprintln!("  {} failed to remove {}: {}", "✗".red(), name, e);
@@ -180,9 +182,10 @@ pub fn prune_skills(tap_scope: Option<&str>, dry_run: bool) -> Result<()> {
                     }
                 }
             }
-            if removed > 0 {
+            if !removed.is_empty() {
                 db::save_db(&db)?;
-                println!("\n{} Pruned {} skill(s)", "✓".green(), removed);
+                println!("\n{} Pruned {} skill(s)", "✓".green(), removed.len());
+                warn_removal(&db, &removed)?;
             }
         }
     }

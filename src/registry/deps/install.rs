@@ -1,7 +1,7 @@
 //! Installing skills together with what they require: walk, offer to add the
 //! missing taps, check the names, then copy dependencies first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 
 use anyhow::{bail, Context, Result};
@@ -26,6 +26,8 @@ pub(crate) struct Installer<C, A> {
     requested: HashSet<String>,
     /// Taps the user declined, so that a bulk install does not ask again
     declined: HashSet<String>,
+    /// Why each confirmed tap could not be added, so that it is not retried
+    failed: HashMap<String, String>,
     /// Full names of the skills installed so far, in order
     pub(crate) installed: Vec<String>,
 }
@@ -81,6 +83,7 @@ where
             add_tap,
             requested: HashSet::new(),
             declined: HashSet::new(),
+            failed: HashMap::new(),
             installed: Vec::new(),
         }
     }
@@ -219,8 +222,12 @@ where
     }
 
     /// Ask once about `missing` and add them. Without a terminal, or when the
-    /// answer is no, fail with the commands that would add them.
+    /// answer is no, fail with the commands that would add them. A tap that
+    /// could not be added fails at once from then on.
     fn add_missing_taps(&mut self, missing: &[MissingTap], full_name: &str) -> Result<()> {
+        if let Some(cause) = missing.iter().find_map(|m| self.failed.get(&m.tap)) {
+            bail!("'{full_name}' needs a tap that could not be added earlier in this run. {cause}");
+        }
         let declined_before = missing.iter().any(|m| self.declined.contains(&m.tap));
         if let Some(confirm) = self.confirm.as_mut().filter(|_| !declined_before) {
             println!(
@@ -232,9 +239,14 @@ where
                 println!("    {line}");
             }
             if confirm(missing)? {
-                return missing.iter().try_for_each(|m| {
-                    (self.add_tap)(&m.tap).with_context(|| format!("Failed to add tap '{}'", m.tap))
-                });
+                for m in missing {
+                    let added = (self.add_tap)(&m.tap).with_context(|| format!("Failed to add tap '{}'", m.tap));
+                    if let Err(err) = added {
+                        self.failed.insert(m.tap.clone(), format!("{err:#}"));
+                        return Err(err);
+                    }
+                }
+                return Ok(());
             }
             self.declined.extend(missing.iter().map(|m| m.tap.clone()));
         }

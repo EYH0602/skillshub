@@ -20,18 +20,25 @@ pub struct Requirement {
 }
 
 /// An installed skill whose declaration cannot be read.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct InvalidDeclaration {
     pub skill: String,
     pub reason: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub struct DependencyReport {
     pub missing: Vec<Requirement>,
     pub invalid: Vec<InvalidDeclaration>,
+}
+
+/// What removing a set of skills does to the skills that stay.
+#[derive(Debug, Default)]
+pub struct Dependents {
+    /// Requirements that the removal breaks, ordered by dependency
+    pub broken: Vec<Requirement>,
+    /// Staying skills whose requirements are unknown
+    pub unreadable: Vec<InvalidDeclaration>,
 }
 
 fn installed_names(db: &Database) -> Vec<&String> {
@@ -75,22 +82,22 @@ fn installed_requirements(db: &Database) -> Result<(Vec<Requirement>, Vec<Invali
 }
 
 /// Requirements of installed skills that are not installed.
-#[allow(dead_code)]
 pub fn missing_dependencies(db: &Database) -> Result<DependencyReport> {
     let (mut missing, invalid) = installed_requirements(db)?;
     missing.retain(|r| !db.installed.contains_key(&r.dependency));
     Ok(DependencyReport { missing, invalid })
 }
 
-/// Requirements that removing `removal` would break, ordered by dependency.
+/// What removing `removal` does to the other installed skills. `db` may be the
+/// state from before or after the removal.
 ///
 /// `removal` needs full `owner/repo/skill` names; a bare name matches nothing.
-#[allow(dead_code)]
-pub fn dependents_of(db: &Database, removal: &[String]) -> Result<Vec<Requirement>> {
-    let (mut broken, _) = installed_requirements(db)?;
+pub fn dependents_of(db: &Database, removal: &[String]) -> Result<Dependents> {
+    let (mut broken, mut unreadable) = installed_requirements(db)?;
     broken.retain(|r| removal.contains(&r.dependency) && !removal.contains(&r.dependent));
     broken.sort_by(|a, b| (&a.dependency, &a.dependent).cmp(&(&b.dependency, &b.dependent)));
-    Ok(broken)
+    unreadable.retain(|u| !removal.contains(&u.skill));
+    Ok(Dependents { broken, unreadable })
 }
 
 /// Whether two different skills would get the same agent link.
@@ -137,7 +144,6 @@ pub fn check_name_clashes(db: &Database, plan: &DependencyPlan) -> Result<()> {
 }
 
 /// Two installed skills sharing an agent link, at least one of them required.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct NameClash {
     pub required: String,
@@ -146,7 +152,6 @@ pub struct NameClash {
 }
 
 /// Existing clashes that involve a required skill, each pair listed once.
-#[allow(dead_code)]
 pub fn required_name_clashes(db: &Database) -> Result<Vec<NameClash>> {
     let mut required: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in installed_requirements(db)?.0 {
@@ -291,9 +296,26 @@ mod tests {
 
         let removal = ["o/r/mid".to_string(), "o/r/base".to_string()];
         assert_eq!(
-            dependents_of(&home.db, &removal).unwrap(),
+            dependents_of(&home.db, &removal).unwrap().broken,
             [pair("x/y/app", "o/r/base"), pair("x/y/app", "o/r/mid")]
         );
-        assert!(dependents_of(&home.db, &["x/y/app".to_string()]).unwrap().is_empty());
+        assert!(dependents_of(&home.db, &["x/y/app".to_string()])
+            .unwrap()
+            .broken
+            .is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn dependents_name_the_staying_skills_they_cannot_read() {
+        let mut home = Home::new();
+        home.install("o/r/base", &[]);
+        home.install_content("o/r/stays", &md("metadata:\n  skillshub-requires: nope"));
+        home.install_content("o/r/goes", &md("metadata:\n  skillshub-requires: nope"));
+
+        let removal = ["o/r/base".to_string(), "o/r/goes".to_string()];
+        let found = dependents_of(&home.db, &removal).unwrap();
+        let unreadable: Vec<&str> = found.unreadable.iter().map(|u| u.skill.as_str()).collect();
+        assert_eq!(unreadable, ["o/r/stays"]);
     }
 }

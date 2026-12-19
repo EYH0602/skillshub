@@ -1,3 +1,4 @@
+use super::installed::Requirement;
 use super::*;
 use crate::paths::get_tap_clone_dir;
 use crate::registry::db::DEFAULT_TAP_NAME;

@@ -7,6 +7,7 @@ use crate::registry::db::{get_db_path, load_db, save_db};
 use crate::registry::deps::tests::Home;
 use crate::registry::models::{TapInfo, TapSourceKind};
 use crate::registry::skill::add_skill_from_url;
+use crate::registry::tap::add_star_repos;
 use serial_test::serial;
 
 fn refuse_tap(tap: &str) -> Result<()> {
@@ -219,6 +220,32 @@ fn a_bulk_install_asks_once_about_a_declined_tap_and_continues() {
 
 #[test]
 #[serial]
+fn a_tap_that_could_not_be_added_is_not_asked_about_again() {
+    let _home = home(&[("a", &["x/y/one"]), ("b", &["x/y/one"]), ("c", &[])]);
+    let (mut asked, mut added) = (0, 0);
+    let mut installer = Installer::new(
+        Some(|_: &[MissingTap]| {
+            asked += 1;
+            Ok(true)
+        }),
+        |_: &str| {
+            added += 1;
+            bail!("no such repository")
+        },
+    );
+    installer.install_taps(&["o/r".to_string()]).unwrap();
+    let error = installer.install_requested("o/r/b", false).unwrap_err();
+
+    assert_eq!(installer.installed, ["o/r/c"]);
+    assert_eq!((asked, added), (1, 1));
+    assert!(
+        format!("{error:#}").contains("Failed to add tap 'x/y': no such repository"),
+        "{error:#}"
+    );
+}
+
+#[test]
+#[serial]
 fn a_bulk_install_marks_only_skills_outside_the_taps() {
     let mut home = Home::new();
     home.tap(
@@ -287,17 +314,40 @@ fn a_star_list_claims_a_dependency_whose_tap_comes_later() {
     let later = home.db.taps.remove("b/b").unwrap();
     save_db(&home.db).unwrap();
 
-    // `star-list --install` uses one installer for each listed tap.
-    let mut first = Installer::new(Some(|_: &[MissingTap]| Ok(true)), |tap: &str| {
+    let mut installer = Installer::new(Some(|_: &[MissingTap]| Ok(true)), |tap: &str| {
         let mut db = load_db()?;
         db.taps.insert(tap.to_string(), later.clone());
         save_db(&db)
     });
-    first.install_taps(&["a/a".to_string()]).unwrap();
-    assert_eq!(recorded(), flags(&[("a/a/x", false), ("b/b/y", true)]));
+    // Neither tap counts as configured before the run, so neither is skipped.
+    let repos = ["a/a".to_string(), "b/b".to_string()];
+    add_star_repos(&repos, &HashMap::new(), true, &mut installer).unwrap();
 
-    headless().install_taps(&["b/b".to_string()]).unwrap();
+    assert_eq!(installer.installed, ["b/b/y", "a/a/x"]);
     assert_eq!(recorded(), flags(&[("a/a/x", false), ("b/b/y", false)]));
+}
+
+#[test]
+#[serial]
+fn a_star_list_asks_about_a_declined_tap_once() {
+    let mut home = Home::new();
+    home.tap("a/a", &[("x", &["c/c/z"])]);
+    home.tap("b/b", &[("y", &["c/c/z"])]);
+    save_db(&home.db).unwrap();
+    let mut asked = 0;
+    let mut installer = Installer::new(
+        Some(|_: &[MissingTap]| {
+            asked += 1;
+            Ok(false)
+        }),
+        refuse_tap,
+    );
+
+    let repos = ["a/a".to_string(), "b/b".to_string()];
+    add_star_repos(&repos, &HashMap::new(), true, &mut installer).unwrap();
+
+    assert!(installer.installed.is_empty());
+    assert_eq!(asked, 1);
 }
 
 #[test]

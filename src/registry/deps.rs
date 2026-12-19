@@ -1,22 +1,17 @@
 //! Skill dependencies: the `metadata.skillshub-requires` declaration in SKILL.md
-//! and the graph those declarations form. See `plans/skill-dependencies.md`.
+//! and the graph those declarations form. See `docs/skill-dependencies.md`.
 //!
-//! `resolve` walks what one skill needs, `install` installs it, and `installed`
-//! answers questions about the skills already installed.
+//! `resolve` walks what one skill needs, `install` installs it, `installed`
+//! answers questions about the skills already installed, and `report` turns the
+//! answers into the messages of the other commands.
 
 mod declaration;
 mod install;
 mod installed;
+mod report;
 
-// Some re-exports have no caller until `doctor`, `uninstall` and `add` use them.
-#[allow(unused_imports)]
-pub use declaration::{parse_declaration, Declaration};
-pub(crate) use install::{is_interrupt, link_installed, terminal_installer};
-#[allow(unused_imports)]
-pub use installed::{
-    check_name_clashes, dependents_of, missing_dependencies, required_name_clashes, DependencyReport,
-    InvalidDeclaration, NameClash, Requirement,
-};
+pub(crate) use install::{is_interrupt, link_installed, terminal_installer, Installer};
+pub(crate) use report::{dependency_issues, report_dependencies, warn_removal};
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,7 +26,8 @@ use super::models::{Database, SkillId};
 use super::skill::{bundled_skill_source, checked_skill_source};
 use super::tap::{checked_tap_clone_dir, get_tap_registry};
 use crate::paths::get_skills_install_dir;
-use declaration::read_skill_md;
+use declaration::{parse_declaration, read_skill_md};
+use installed::check_name_clashes;
 
 /// One skill in the dependency closure of a requested skill.
 #[derive(Debug)]
