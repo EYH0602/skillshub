@@ -198,9 +198,13 @@ Run `skillshub agents` to see which are present on the user's machine.
 - **`@commit` no longer works for non-gist taps.** Shallow clones can't check
   out arbitrary commits. If the user pastes `owner/repo/skill@<sha>`, expect
   a hard error and suggest installing latest instead.
-- **Private repos** need git credential helpers or SSH keys configured. A
-  `GITHUB_TOKEN` is *not* enough for tap operations — only for gists and
-  star-list imports, which still hit the GitHub API.
+- **Private repos** need `git` itself to authenticate. Taps are always cloned
+  from `https://github.com/owner/repo` (`git@` and `ssh://` URLs are
+  rejected), so use an HTTPS credential helper (`gh auth setup-git`), an SSH
+  rewrite (`git config --global url."git@github.com:".insteadOf https://github.com/`),
+  or `tap add --local` on a repo the user cloned. `GH_TOKEN`/`GITHUB_TOKEN`
+  are *not* passed to `git`; they only cover gists and star-list imports,
+  which use the GitHub API.
 - **`git` is a hard runtime dependency.** If `skillshub doctor` reports a git
   problem, fix that first; nothing tap-related works without it.
 - **Project scans do not share skills.** `skillshub external scan --project .`

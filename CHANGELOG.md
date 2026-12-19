@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `skillshub install` and `skillshub add` no longer delete and re-clone a tap on every run when `git` rewrites GitHub URLs with `url.<base>.insteadOf` (for example, to use SSH for private repositories).
+
 ## [1.6.0] - 2026-11-28
 
 ### Added

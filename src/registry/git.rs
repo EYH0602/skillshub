@@ -146,13 +146,9 @@ fn clone_matches_source(clone_dir: &Path, url: &str, branch: Option<&str>) -> bo
             out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']) == expected
         })
     };
-    let remote_args = if Path::new(url).is_absolute() {
-        // Read the literal path before any user-configured URL rewrites.
-        ["config", "--get", "remote.origin.url"]
-    } else {
-        ["remote", "get-url", "origin"]
-    };
-    matches_output(&remote_args, url)
+    // `git clone` records the URL it was given; `git remote get-url` would apply
+    // `url.<base>.insteadOf` rewrites (e.g. https -> SSH) and never match.
+    matches_output(&["config", "--get", "remote.origin.url"], url)
         && branch.is_none_or(|expected| matches_output(&["rev-parse", "--abbrev-ref", "HEAD"], expected))
 }
 
@@ -390,6 +386,36 @@ mod tests {
             .unwrap();
         let remote_url = String::from_utf8_lossy(&remote.stdout).trim().to_string();
         assert_eq!(remote_url, url2);
+    }
+
+    #[test]
+    fn test_ensure_clone_keeps_clone_under_url_rewrite() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let origin = create_local_repo(temp.path());
+        let clone_dir = temp.path().join("clone");
+        ensure_clone(&clone_dir, &file_url(&origin), None).unwrap();
+
+        // Simulate `url.<ssh>.insteadOf https://...`: the configured URL stays
+        // the tap URL while git rewrites it to the reachable origin.
+        let tap_url = file_url(&temp.path().join("missing-source"));
+        let git = |args: &[&str]| {
+            assert!(StdCommand::new("git")
+                .args(args)
+                .current_dir(&clone_dir)
+                .status()
+                .unwrap()
+                .success())
+        };
+        git(&["config", "remote.origin.url", &tap_url]);
+        git(&["config", &format!("url.{}.insteadOf", file_url(&origin)), &tap_url]);
+        let marker = clone_dir.join(".git").join("skillshub-marker");
+        std::fs::write(&marker, "kept").unwrap();
+
+        ensure_clone(&clone_dir, &tap_url, None).unwrap();
+        assert!(
+            marker.exists(),
+            "ensure_clone re-cloned a clone whose source did not change"
+        );
     }
 
     #[test]

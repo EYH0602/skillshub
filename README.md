@@ -293,7 +293,20 @@ export GH_TOKEN=your_token_here
 export GITHUB_TOKEN=your_token_here
 ```
 
-For **private repositories**, configure git credential helpers or SSH keys — skillshub uses `git clone` directly.
+### Private repositories
+
+`tap add` and `add` take a GitHub repository as `owner/repo` or `https://github.com/...` (not `git@` or `ssh://`) and always clone it from `https://github.com/owner/repo`. Skillshub does not pass `GH_TOKEN` or `GITHUB_TOKEN` to `git`, so `git` must authenticate on its own. Choose one:
+
+- **HTTPS:** set up a credential helper, for example with `gh auth setup-git`.
+- **SSH:** have `git` rewrite GitHub HTTPS URLs to SSH. This applies to every `git` command on your machine:
+
+  ```bash
+  git config --global url."git@github.com:".insteadOf https://github.com/
+  ```
+
+- **Your own clone:** clone the repository yourself and run `skillshub tap add --local <DIR> --name owner/repo`. Skillshub reads committed changes from that clone, so pull it yourself to get upstream updates.
+
+`project sync` sources in `skillshub.yaml` can also be `ssh://` URLs. See [Project skills](docs/project-skills.md).
 
 ## Shell Completions
 
