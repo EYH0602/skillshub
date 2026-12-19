@@ -10,6 +10,7 @@ use tabled::{
 use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
+use super::deps::is_interrupt;
 use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
     discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
@@ -657,6 +658,7 @@ pub fn import_star_list(url: &str, install: bool) -> Result<()> {
     );
 
     let repos = fetch_star_list_repos(&username, &list_name)?;
+    let configured = db::init_db()?.taps;
 
     if repos.is_empty() {
         println!("  {} No repositories found in star list '{}'", "!".yellow(), list_name);
@@ -672,17 +674,25 @@ pub fn import_star_list(url: &str, install: bool) -> Result<()> {
     for repo in &repos {
         // Reload DB each iteration since add_tap() modifies it internally
         let db = db::init_db()?;
-        if db.taps.contains_key(repo) {
+        let exists = db.taps.contains_key(repo);
+        // A tap added during this run, as a dependency, still needs its install.
+        if exists && (configured.contains_key(repo) || !install) {
             println!("  {} {} (already added)", "–".dimmed(), repo);
             skipped += 1;
             continue;
         }
 
         println!();
-        match add_tap(repo, None, install) {
+        let result = if exists {
+            super::skill::install_all_from_tap(repo)
+        } else {
+            add_tap(repo, None, install)
+        };
+        match result {
             Ok(()) => {
                 added += 1;
             }
+            Err(e) if is_interrupt(&e) => return Err(e),
             Err(e) => {
                 eprintln!("  {} Failed to add {}: {}", "✗".red(), repo, e);
                 failed += 1;
@@ -877,6 +887,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
         db.installed.insert(
@@ -889,6 +900,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
         db.installed.insert(
@@ -901,6 +913,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
 
@@ -1042,6 +1055,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
     }
@@ -1139,6 +1153,7 @@ mod tests {
                     source_url: None,
                     source_path: None,
                     gist_updated_at: None,
+                    installed_as_dependency: false,
                 },
             );
         }
@@ -1187,6 +1202,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
 

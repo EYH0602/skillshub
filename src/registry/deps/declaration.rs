@@ -27,16 +27,15 @@ pub struct Declaration {
 /// declaration of the wrong shape is reported as such and never dropped.
 pub fn parse_declaration(content: &str) -> Result<Declaration> {
     let Some(yaml) = frontmatter(content) else {
+        if content.trim_start_matches('\u{feff}').trim_start().starts_with("---") && has_key_line(content) {
+            bail!("frontmatter has no closing `---`, cannot read dependencies");
+        }
         return Ok(Declaration::default());
     };
     let root: Value = match serde_yaml::from_str(yaml) {
         Ok(root) => root,
         // The lenient frontmatter parser drops `metadata`, which would hide the key.
-        Err(err)
-            if yaml
-                .lines()
-                .any(|line| line.trim_start().starts_with("skillshub-requires:")) =>
-        {
+        Err(err) if has_key_line(yaml) => {
             return Err(anyhow::Error::new(err).context("invalid YAML, cannot read dependencies"));
         }
         Err(_) => return Ok(Declaration::default()),
@@ -76,6 +75,11 @@ pub fn parse_declaration(content: &str) -> Result<Declaration> {
     Ok(Declaration { requires, warning })
 }
 
+fn has_key_line(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("skillshub-requires:"))
+}
+
 /// The text between the opening `---` and the closing one. A `---` at the start
 /// of a line wins over one inside a value; `parse_frontmatter` accepts either.
 fn frontmatter(content: &str) -> Option<&str> {
@@ -110,14 +114,16 @@ fn parse_entry(item: &Value) -> Result<SkillId> {
     bail!("invalid `{KEY}` entry {raw:?}: expected owner/repo/skill using ASCII letters, digits, '-', '_', '.'{hint}")
 }
 
-/// Read `SKILL.md` from a skill directory, refusing a symlink.
+/// Read `SKILL.md` from a skill directory, refusing a symlink. Bytes that are
+/// not UTF-8 are replaced, so that they do not stop an install.
 pub(super) fn read_skill_md(skill_dir: &Path) -> Result<String> {
     let path = skill_dir.join("SKILL.md");
     let read_error = || format!("Failed to read {}", path.display());
     if fs::symlink_metadata(&path).with_context(read_error)?.is_symlink() {
         bail!("Refusing to read symlinked {}", path.display());
     }
-    fs::read_to_string(&path).with_context(read_error)
+    let bytes = fs::read(&path).with_context(read_error)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]
@@ -224,6 +230,17 @@ mod tests {
     fn top_level_key_is_an_error() {
         let error = parse_error("skillshub-requires: |-\n  - o/r/one");
         assert!(error.contains("under `metadata`"), "{error}");
+    }
+
+    #[test]
+    fn unterminated_frontmatter_with_the_key_is_an_error() {
+        let error =
+            parse_declaration("---\nname: s\nmetadata:\n  skillshub-requires: |-\n    - o/r/one\n").unwrap_err();
+        assert!(error.to_string().contains("no closing `---`"), "{error}");
+
+        for content in ["---\nname: s\n", "# Usage\nskillshub-requires: |-\n"] {
+            assert!(declared(content).is_empty(), "{content}");
+        }
     }
 
     #[test]

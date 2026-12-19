@@ -10,6 +10,7 @@ use tabled::{
 };
 
 use super::db::{self, DEFAULT_TAP_NAME};
+use super::deps::{link_installed, terminal_installer};
 use super::git::{ensure_clone, git_head_sha};
 use super::github::{discover_skills_from_gist, fetch_gist, is_gist_url, parse_gist_url, parse_github_url};
 use super::models::{Database, InstalledSkill, SkillId, TapInfo, TapSourceKind};
@@ -55,20 +56,38 @@ fn format_extras(has_scripts: bool, has_references: bool) -> String {
     }
 }
 
-/// Install a skill by full name (tap/skill[@commit])
-pub fn install_skill(full_name: &str) -> Result<()> {
-    let installed = install_skill_internal(full_name)?;
-
-    if installed {
-        // Auto-link to all agents
-        link_to_agents()?;
-    }
-
-    Ok(())
+/// Install a skill by full name (tap/skill[@commit]), with everything it requires
+/// unless `no_deps` is set
+pub fn install_skill(full_name: &str, no_deps: bool) -> Result<()> {
+    let mut installer = terminal_installer();
+    let result = installer.install_requested(full_name, no_deps);
+    link_installed(&installer.installed, result)
 }
 
-/// Internal skill installation without auto-linking (for batch operations)
-fn install_skill_internal(full_name: &str) -> Result<bool> {
+/// Print the "already installed" note if it applies.
+pub(super) fn print_if_installed(db: &Database, full_name: &str) -> bool {
+    let Some(installed) = db::get_installed_skill(db, full_name) else {
+        return false;
+    };
+    println!(
+        "{} Skill '{}' is already installed (commit: {})",
+        "Info:".cyan(),
+        full_name,
+        installed.commit.as_deref().unwrap_or("local")
+    );
+    true
+}
+
+/// The user named this installed skill, so it is no longer only a dependency.
+/// Returns whether the database changed.
+pub(super) fn mark_requested(db: &mut Database, full_name: &str) -> bool {
+    db.installed
+        .get_mut(full_name)
+        .is_some_and(|skill| std::mem::take(&mut skill.installed_as_dependency))
+}
+
+/// Copy one skill and record it, without its dependencies or agent links
+pub(super) fn install_skill_internal(full_name: &str, as_dependency: bool) -> Result<bool> {
     let skill_id = SkillId::parse(full_name)
         .with_context(|| format!("Invalid skill name '{}'. Use format: tap/skill", full_name))?;
 
@@ -78,14 +97,7 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
     let install_dir = get_skills_install_dir()?;
 
     // Check if already installed
-    if db::is_skill_installed(&db, &skill_id.full_name()) {
-        let installed = db::get_installed_skill(&db, &skill_id.full_name()).unwrap();
-        println!(
-            "{} Skill '{}' is already installed (commit: {})",
-            "Info:".cyan(),
-            skill_id.full_name(),
-            installed.commit.as_deref().unwrap_or("local")
-        );
+    if print_if_installed(&db, &skill_id.full_name()) {
         return Ok(false);
     }
 
@@ -118,12 +130,7 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         check_local_managed_dir(&dest, source)?;
     }
 
-    let bundled_source = if tap.is_default || skill_id.tap == DEFAULT_TAP_NAME {
-        bundled_skill_source(&skill_id.skill)
-    } else {
-        None
-    };
-    let commit = if let Some(source) = bundled_source {
+    let commit = if let Some(source) = bundled_skill_source(tap, &skill_id) {
         if requested_commit.is_some() {
             println!(
                 "  {} @commit specifier is ignored for bundled default tap skills (using local copy)",
@@ -135,7 +142,7 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         None // local install has no remote commit SHA
     } else if requested_commit.is_some() && !tap.is_gist() {
         // Pinned @commit is not supported for git-based taps
-        anyhow::bail!("Pinned commits are not supported for git-based taps.");
+        anyhow::bail!(UNSUPPORTED_PIN);
     } else {
         // Install from local tap clone (no API fallback)
         let commit = install_from_clone(&skill_id.tap, tap, &skill_entry.path, &dest)?;
@@ -143,7 +150,10 @@ fn install_skill_internal(full_name: &str) -> Result<bool> {
         commit
     };
 
-    let installed = tap_install_record(&skill_id.tap, &skill_id.skill, commit, &tap.url, &skill_entry.path);
+    let installed = InstalledSkill {
+        installed_as_dependency: as_dependency,
+        ..tap_install_record(&skill_id.tap, &skill_id.skill, commit, &tap.url, &skill_entry.path)
+    };
     db::add_installed_skill(&mut db, &skill_id.full_name(), installed);
     db::save_db(&db)?;
 
@@ -213,6 +223,7 @@ fn tap_install_record(
         source_url: Some(source_url.to_string()),
         source_path: Some(source_path.to_string()),
         gist_updated_at: None,
+        installed_as_dependency: false,
     }
 }
 
@@ -250,6 +261,9 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
 
     // Check if already installed
     if db::is_skill_installed(&db, &full_name) {
+        if mark_requested(&mut db, &full_name) {
+            db::save_db(&db)?;
+        }
         let installed = db::get_installed_skill(&db, &full_name).unwrap();
         println!(
             "{} Skill '{}' is already installed (commit: {})",
@@ -322,6 +336,7 @@ pub fn add_skill_from_url(url: &str) -> Result<()> {
         source_url: Some(url.to_string()),
         source_path: Some(skill_path.clone()),
         gist_updated_at: None,
+        installed_as_dependency: false,
     };
 
     db::add_installed_skill(&mut db, &full_name, installed);
@@ -388,6 +403,7 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
 
         // Check if already installed
         if db::is_skill_installed(&db, &full_name) {
+            mark_requested(&mut db, &full_name);
             println!(
                 "{} Skill '{}' is already installed. Use '{}' to update.",
                 "Info:".cyan(),
@@ -409,6 +425,7 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
             source_url: Some(url.to_string()),
             source_path: Some(gist_id.clone()),
             gist_updated_at: Some(gist.updated_at.clone()),
+            installed_as_dependency: false,
         };
 
         db::add_installed_skill(&mut db, &full_name, installed);
@@ -426,8 +443,14 @@ pub fn add_skill_from_gist(url: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn bundled_skill_source(skill_name: &str) -> Option<PathBuf> {
-    let source = get_embedded_skills_dir().ok()?.join(skill_name);
+pub(super) const UNSUPPORTED_PIN: &str = "Pinned commits are not supported for git-based taps.";
+
+/// The bundled directory a default-tap skill is read from instead of its clone.
+pub(super) fn bundled_skill_source(tap: &TapInfo, id: &SkillId) -> Option<PathBuf> {
+    if !(tap.is_default || id.tap == DEFAULT_TAP_NAME) {
+        return None;
+    }
+    let source = get_embedded_skills_dir().ok()?.join(&id.skill);
     source.join("SKILL.md").is_file().then_some(source)
 }
 
@@ -440,7 +463,11 @@ fn install_from_local(source: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
 
     // Recursively copy the skill directory
-    copy_dir_contents(source, dest)?;
+    if let Err(e) = copy_dir_contents(source, dest) {
+        // A partial copy must not be linked along with other installed skills
+        let _ = std::fs::remove_dir_all(dest);
+        return Err(e);
+    }
 
     Ok(())
 }
@@ -1247,20 +1274,7 @@ pub fn install_all() -> Result<()> {
         return Ok(());
     }
 
-    let mut installed_count = 0;
-
-    for tap_name in all_taps {
-        installed_count += install_all_from_tap_internal(&db, &tap_name)?;
-    }
-
-    println!("\n{} Installed {} skills", "Done!".green().bold(), installed_count);
-
-    // Auto-link to all agents (once after all installations)
-    if installed_count > 0 {
-        link_to_agents()?;
-    }
-
-    Ok(())
+    install_taps(&all_taps)
 }
 
 /// Install all skills from a specific tap
@@ -1272,70 +1286,25 @@ pub fn install_all_from_tap(tap_name: &str) -> Result<()> {
         anyhow::bail!("Tap '{}' not found. Add it with 'skillshub tap add <url>'", tap_name);
     }
 
-    let installed_count = install_all_from_tap_internal(&db, tap_name)?;
-
-    println!("\n{} Installed {} skills", "Done!".green().bold(), installed_count);
-
-    // Auto-link to all agents (once after all installations)
-    if installed_count > 0 {
-        link_to_agents()?;
-    }
-
-    Ok(())
+    install_taps(&[tap_name.to_string()])
 }
 
-/// Internal helper to install all skills from a tap (used by both install_all and install_all_from_tap)
-fn install_all_from_tap_internal(db: &super::models::Database, tap_name: &str) -> Result<usize> {
-    // Skip gist taps — their skills are installed at add-time and have no registry
-    if let Some(tap) = db::get_tap(db, tap_name) {
-        if tap.is_gist() {
-            let count = db::get_skills_from_tap(db, tap_name).len();
-            println!("  {} {} ({} skills, gist — skipped)", "○".yellow(), tap_name, count);
-            return Ok(0);
-        }
+/// Shared by `install-all`, `tap install-all`, `tap add --install` and
+/// `star-list --install`
+fn install_taps(taps: &[String]) -> Result<()> {
+    let mut installer = terminal_installer();
+    let result = installer.install_taps(taps);
+
+    if result.is_ok() {
+        println!(
+            "\n{} Installed {} skills",
+            "Done!".green().bold(),
+            installer.installed.len()
+        );
     }
 
-    let registry = get_tap_registry(db, tap_name)
-        .with_context(|| format!("Failed to get registry for tap '{}'", tap_name))?
-        .with_context(|| {
-            format!(
-                "No cached registry for tap '{}'. Run 'skillshub tap update {}' first.",
-                tap_name, tap_name
-            )
-        })?;
-
-    if registry.skills.is_empty() {
-        println!("No skills available in tap '{}'.", tap_name);
-        return Ok(0);
-    }
-
-    println!(
-        "{} Installing {} skills from '{}'",
-        "=>".green().bold(),
-        registry.skills.len(),
-        tap_name
-    );
-
-    let mut installed_count = 0;
-
-    for skill_name in registry.skills.keys() {
-        let full_name = format!("{}/{}", tap_name, skill_name);
-
-        if db::is_skill_installed(db, &full_name) {
-            println!("  {} {} (already installed)", "○".yellow(), full_name);
-            continue;
-        }
-
-        match install_skill_internal(&full_name) {
-            Ok(true) => installed_count += 1,
-            Ok(false) => {}
-            Err(e) => {
-                println!("  {} {} ({})", "✗".red(), full_name, e);
-            }
-        }
-    }
-
-    Ok(installed_count)
+    // Auto-link to all agents (once after all installations)
+    link_installed(&installer.installed, result)
 }
 
 #[cfg(test)]
@@ -1356,6 +1325,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
     }
@@ -1585,7 +1555,20 @@ mod tests {
 
     #[test]
     fn test_bundled_skill_source_rejects_nonexistent_skill() {
-        assert!(bundled_skill_source("__nonexistent_test_skill_xyz__").is_none());
+        let tap = TapInfo {
+            url: db::DEFAULT_TAP_URL.to_string(),
+            source_kind: None,
+            skills_path: "skills".to_string(),
+            updated_at: None,
+            is_default: true,
+            cached_registry: None,
+            branch: None,
+        };
+        let id = SkillId {
+            tap: DEFAULT_TAP_NAME.to_string(),
+            skill: "__nonexistent_test_skill_xyz__".to_string(),
+        };
+        assert!(bundled_skill_source(&tap, &id).is_none());
     }
 
     #[test]
@@ -1605,40 +1588,6 @@ mod tests {
         assert!(dst.path().join("subdir/nested.txt").exists());
         assert_eq!(fs::read(dst.path().join("file.txt")).unwrap(), b"hello");
         assert_eq!(fs::read(dst.path().join("subdir/nested.txt")).unwrap(), b"world");
-    }
-
-    #[test]
-    fn test_install_all_from_tap_internal_skips_gist_taps() {
-        use super::super::models::Database;
-        use std::collections::HashMap;
-
-        let mut taps = HashMap::new();
-        taps.insert(
-            "garrytan/gists".to_string(),
-            TapInfo {
-                url: "https://gist.github.com/garrytan".to_string(),
-                source_kind: None,
-                skills_path: String::new(),
-                updated_at: None,
-                is_default: false,
-                cached_registry: None,
-                branch: None,
-            },
-        );
-
-        let db = Database {
-            taps,
-            ..Default::default()
-        };
-
-        // Should return Ok(0) instead of erroring about missing registry
-        let result = install_all_from_tap_internal(&db, "garrytan/gists");
-        assert!(
-            result.is_ok(),
-            "gist taps should be skipped, not error: {:?}",
-            result.err()
-        );
-        assert_eq!(result.unwrap(), 0);
     }
 
     #[test]

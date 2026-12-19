@@ -16,10 +16,14 @@ pub enum Commands {
     /// Install all skills from all added taps
     InstallAll,
 
-    /// Install a skill (format: owner/repo/skill[@commit])
+    /// Install a skill and the skills it requires (format: owner/repo/skill[@commit])
     Install {
         /// Full skill name (e.g., EYH0602/skillshub/using-skillshub)
         name: String,
+
+        /// Install only this skill, not the skills it requires
+        #[arg(long)]
+        no_deps: bool,
     },
 
     /// Add a skill directly from a GitHub URL

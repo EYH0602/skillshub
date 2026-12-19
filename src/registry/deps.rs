@@ -1,27 +1,31 @@
 //! Skill dependencies: the `metadata.skillshub-requires` declaration in SKILL.md
 //! and the graph those declarations form. See `plans/skill-dependencies.md`.
 //!
-//! `resolve` walks what one skill needs; `installed` answers questions about the
-//! skills already installed.
-
-// Nothing calls this module until the commands are wired to it.
-#![allow(dead_code, unused_imports)]
+//! `resolve` walks what one skill needs, `install` installs it, and `installed`
+//! answers questions about the skills already installed.
 
 mod declaration;
+mod install;
 mod installed;
 
+// Some re-exports have no caller until `doctor`, `uninstall` and `add` use them.
+#[allow(unused_imports)]
 pub use declaration::{parse_declaration, Declaration};
+pub(crate) use install::{is_interrupt, link_installed, terminal_installer};
+#[allow(unused_imports)]
 pub use installed::{
     check_name_clashes, dependents_of, missing_dependencies, required_name_clashes, DependencyReport,
     InvalidDeclaration, NameClash, Requirement,
 };
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 
-use super::db::{self, DEFAULT_TAP_NAME};
+use super::db;
 use super::git::ensure_clone;
 use super::models::{Database, SkillId};
 use super::skill::{bundled_skill_source, checked_skill_source};
@@ -108,6 +112,18 @@ impl Walk<'_> {
         let Some(skill_dir) = self.source_dir(&id, parent, &needed)? else {
             return Ok(());
         };
+        if let Some(installed) = self.db.installed.get(&name) {
+            if fs::symlink_metadata(skill_dir.join("SKILL.md")).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                // Gist skills can only be added again from their URL.
+                let again = match (&installed.gist_updated_at, &installed.source_url) {
+                    (Some(_), Some(url)) => format!("skillshub add {url}"),
+                    _ => format!("skillshub install {name}"),
+                };
+                bail!(
+                    "SKILL.md of the installed skill '{name}'{needed} is missing. Repair it with 'skillshub uninstall {name}' then '{again}'."
+                );
+            }
+        }
         let declaration = read_skill_md(&skill_dir)
             .and_then(|content| parse_declaration(&content))
             .with_context(|| format!("Cannot read the dependencies of '{name}'{needed}"))?;
@@ -147,6 +163,18 @@ impl Walk<'_> {
             let Some(parent) = parent else {
                 bail!("Tap '{}' not found. Add it with 'skillshub tap add <url>'", id.tap);
             };
+            // Adding it would give one repository two taps that, on a case-insensitive
+            // filesystem, share their directories.
+            let missing = self.plan.missing_taps.iter().map(|m| &m.tap);
+            if let Some(other) = self
+                .db
+                .taps
+                .keys()
+                .chain(missing)
+                .find(|other| **other != id.tap && other.eq_ignore_ascii_case(&id.tap))
+            {
+                bail!("Skill '{name}'{needed} differs only in letter case from tap '{other}'. Fix the declaration.");
+            }
             self.record_missing_tap(&id.tap, parent);
             return Ok(None);
         };
@@ -156,16 +184,27 @@ impl Walk<'_> {
             if tap.is_gist() {
                 bail!(gist_error());
             }
+            if parent.is_none() {
+                if registry.is_none() {
+                    bail!(
+                        "No cached registry for tap '{0}'. Run 'skillshub tap update {0}' first.",
+                        id.tap
+                    );
+                }
+                bail!(
+                    "Skill '{1}' not found in tap '{0}'. Run 'skillshub search {1}' to find it.",
+                    id.tap,
+                    id.skill
+                );
+            }
             bail!(
                 "Skill '{name}'{needed} is not in the cached registry of tap '{0}'. Run 'skillshub tap update {0}'.",
                 id.tap
             );
         };
 
-        if tap.is_default || id.tap == DEFAULT_TAP_NAME {
-            if let Some(source) = bundled_skill_source(&id.skill) {
-                return Ok(Some(source));
-            }
+        if let Some(source) = bundled_skill_source(tap, id) {
+            return Ok(Some(source));
         }
         if !self.clones.contains_key(&id.tap) {
             let clone_dir = checked_tap_clone_dir(&id.tap, tap)?;

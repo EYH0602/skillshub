@@ -404,6 +404,7 @@ mod tests {
             source_url: None,
             source_path: Some(source_path.to_string()),
             gist_updated_at: None,
+            installed_as_dependency: false,
         }
     }
 

@@ -91,6 +91,7 @@ pub fn migrate_old_installations() -> Result<()> {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             };
             db::add_installed_skill(&mut db, &full_name, installed);
         }

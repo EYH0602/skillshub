@@ -1,5 +1,6 @@
 use super::*;
 use crate::paths::get_tap_clone_dir;
+use crate::registry::db::DEFAULT_TAP_NAME;
 use crate::registry::models::{InstalledSkill, SkillEntry, TapInfo, TapRegistry, TapSourceKind};
 use chrono::Utc;
 use serial_test::serial;
@@ -142,6 +143,7 @@ impl Home {
             source_url: None,
             source_path: None,
             gist_updated_at: None,
+            installed_as_dependency: false,
         };
         self.db.installed.insert(name.to_string(), installed);
     }
@@ -223,6 +225,19 @@ fn walks_the_installed_copy_of_an_installed_skill() {
 
 #[test]
 #[serial]
+fn an_installed_skill_without_skill_md_names_the_repair() {
+    let mut home = Home::new();
+    home.tap("o/r", &[("app", &["o/r/base"]), ("base", &[])]);
+    home.install("o/r/base", &[]);
+    fs::remove_file(get_skills_install_dir().unwrap().join("o/r/base/SKILL.md")).unwrap();
+
+    let error = home.error("o/r/app");
+    let repair = "'skillshub uninstall o/r/base' then 'skillshub install o/r/base'";
+    assert!(error.contains(repair), "{error}");
+}
+
+#[test]
+#[serial]
 fn unknown_skill_names_its_requirer_and_the_refresh_command() {
     let mut home = Home::new();
     home.tap("o/r", &[("app", &["o/r/gone"])]);
@@ -248,6 +263,21 @@ fn missing_taps_are_returned_with_their_requirers() {
     assert_eq!(plan.missing_taps[0].required_by, ["o/r/mid", "o/r/app"]);
 
     assert!(home.error("x/y/one").contains("Tap 'x/y' not found"));
+}
+
+#[test]
+#[serial]
+fn a_tap_that_differs_only_in_case_is_not_offered() {
+    let mut home = Home::new();
+    home.tap(
+        "o/r",
+        &[("configured", &["O/R/base"]), ("twice", &["x/y/one", "X/y/two"])],
+    );
+
+    for name in ["o/r/configured", "o/r/twice"] {
+        let error = home.error(name);
+        assert!(error.contains("differs only in letter case"), "{error}");
+    }
 }
 
 #[test]
@@ -330,6 +360,19 @@ fn a_registry_path_outside_the_clone_is_rejected() {
     registry.skills.get_mut("app").unwrap().path = "../outside".to_string();
 
     assert!(home.error("o/r/app").contains("escapes clone directory"));
+}
+
+#[test]
+#[serial]
+fn a_skill_md_that_is_not_utf8_is_still_read() {
+    let mut home = Home::new();
+    home.tap("o/r", &[("app", &[]), ("base", &[])]);
+    let skill_md = get_tap_clone_dir("o/r").unwrap().join("skills/app/SKILL.md");
+    let mut content = requiring(&["o/r/base"]).into_bytes();
+    content.extend(b"caf\xe9\n");
+    fs::write(skill_md, content).unwrap();
+
+    assert_eq!(order(&home.resolve("o/r/app").unwrap()), ["o/r/base", "o/r/app"]);
 }
 
 #[cfg(unix)]

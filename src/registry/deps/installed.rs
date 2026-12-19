@@ -20,12 +20,14 @@ pub struct Requirement {
 }
 
 /// An installed skill whose declaration cannot be read.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct InvalidDeclaration {
     pub skill: String,
     pub reason: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub struct DependencyReport {
     pub missing: Vec<Requirement>,
@@ -73,6 +75,7 @@ fn installed_requirements(db: &Database) -> Result<(Vec<Requirement>, Vec<Invali
 }
 
 /// Requirements of installed skills that are not installed.
+#[allow(dead_code)]
 pub fn missing_dependencies(db: &Database) -> Result<DependencyReport> {
     let (mut missing, invalid) = installed_requirements(db)?;
     missing.retain(|r| !db.installed.contains_key(&r.dependency));
@@ -80,6 +83,9 @@ pub fn missing_dependencies(db: &Database) -> Result<DependencyReport> {
 }
 
 /// Requirements that removing `removal` would break, ordered by dependency.
+///
+/// `removal` needs full `owner/repo/skill` names; a bare name matches nothing.
+#[allow(dead_code)]
 pub fn dependents_of(db: &Database, removal: &[String]) -> Result<Vec<Requirement>> {
     let (mut broken, _) = installed_requirements(db)?;
     broken.retain(|r| removal.contains(&r.dependency) && !removal.contains(&r.dependent));
@@ -95,6 +101,7 @@ fn links_collide(a: &str, b: &str) -> bool {
 }
 
 /// Fail if installing `plan` would create a name clash that involves a dependency.
+/// Two skills that are both installed already are left alone.
 ///
 /// Call this before copying, once `plan.missing_taps` is empty.
 pub fn check_name_clashes(db: &Database, plan: &DependencyPlan) -> Result<()> {
@@ -103,12 +110,13 @@ pub fn check_name_clashes(db: &Database, plan: &DependencyPlan) -> Result<()> {
     if plan.has_dependencies() {
         let installed = installed_names(db);
         for (index, name) in set.iter().enumerate() {
-            let others = set[index + 1..].iter().chain(installed.iter().copied());
-            if let Some(other) = others.into_iter().find(|other| links_collide(name, other)) {
+            let mut others = set[index + 1..].iter().chain(installed.iter().copied());
+            let is_new = |name: &String| !db.installed.contains_key(name);
+            if let Some(other) = others.find(|other| links_collide(name, other) && (is_new(name) || is_new(other))) {
                 bail!("Skill name clash: '{name}' and '{other}' would share one agent link");
             }
         }
-    } else if let Some(requested) = set.last() {
+    } else if let Some(requested) = set.last().filter(|name| !db.installed.contains_key(*name)) {
         // Reading every installed SKILL.md is only needed when a name is taken.
         if !db.installed.keys().any(|other| links_collide(requested, other)) {
             return Ok(());
@@ -129,6 +137,7 @@ pub fn check_name_clashes(db: &Database, plan: &DependencyPlan) -> Result<()> {
 }
 
 /// Two installed skills sharing an agent link, at least one of them required.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct NameClash {
     pub required: String,
@@ -137,6 +146,7 @@ pub struct NameClash {
 }
 
 /// Existing clashes that involve a required skill, each pair listed once.
+#[allow(dead_code)]
 pub fn required_name_clashes(db: &Database) -> Result<Vec<NameClash>> {
     let mut required: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in installed_requirements(db)?.0 {
@@ -215,6 +225,22 @@ mod tests {
         home.install("c/d/other", &[]);
 
         home.clashes("o/r/app").unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn two_installed_skills_do_not_block_an_install() {
+        let mut home = Home::new();
+        home.tap("o/r", &[("app", &["o/r/pdf", "o/r/new"]), ("new", &[])]);
+        home.install("o/r/pdf", &[]);
+        home.install("x/y/pdf", &[]);
+
+        home.clashes("o/r/app").unwrap();
+        assert_eq!(required_name_clashes(&home.db).unwrap().len(), 0);
+
+        home.install("x/y/report", &["o/r/pdf"]);
+        home.clashes("o/r/app").unwrap();
+        assert_eq!(required_name_clashes(&home.db).unwrap().len(), 1);
     }
 
     #[test]

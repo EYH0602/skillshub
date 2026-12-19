@@ -48,7 +48,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::InstallAll => install_all()?,
-        Commands::Install { name } => install_skill(&name)?,
+        Commands::Install { name, no_deps } => install_skill(&name, no_deps)?,
         Commands::Add { url } => add_skill_from_url(&url)?,
         Commands::Uninstall { name } => uninstall_skill(&name)?,
         Commands::Update { name, prune } => update_skill(
