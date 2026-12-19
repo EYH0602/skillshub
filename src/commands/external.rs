@@ -457,6 +457,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
 

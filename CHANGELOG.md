@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-18
+
+### Added
+
+- Skill dependencies. A `SKILL.md` can list the skills it needs, as full `owner/repo/skill` names, in `metadata.skillshub-requires` (a `|-` block string holding a YAML list). See [Skill dependencies](docs/skill-dependencies.md).
+- `install`, `install-all`, `tap install-all`, `tap add --install` and `star-list --install` also install everything a skill requires. A tap that is not configured is added only after confirmation on a terminal; otherwise the command prints the `tap add` commands. `install --no-deps` installs only the named skill.
+- `add`, `update` and `tap update --install-new` report missing dependencies and the command that installs them. `add` and `--install-new` warn about name clashes with required skills.
+- `uninstall`, `prune`, `--prune`, `tap remove` and the TUI delete flows warn when a remaining skill requires a removed one.
+- `doctor` reports unreadable declarations, missing dependencies and name clashes with required skills.
+
+Limits: skills from already-added taps install without a prompt; dependency content is not pinned; the terminal confirmation prevents accidental additions, not deliberate ones by an agent that runs the printed `tap add` commands; skillshub only makes sure dependencies are installed, so the skill text must still tell the agent to use them.
+
+### Changed
+
+- `install` fails when a skill with dependencies, or one of them, would share an agent link name with another skill, or when a new skill would take the name of a required one.
+
 ## [1.6.3] - 2026-12-18
 
 ### Fixed

@@ -10,7 +10,8 @@ skillshub add <gist-url>                    # Add skill(s) from a GitHub Gist
 ```bash
 skillshub list                              # List all available skills
 skillshub search <query>                    # Search skills across all taps
-skillshub install <owner/repo/skill>        # Install a skill
+skillshub install <owner/repo/skill>        # Install a skill and the skills it requires
+skillshub install --no-deps <owner/repo/skill>  # Install only this skill
 skillshub uninstall <owner/repo/skill>      # Remove installed skill
 skillshub update [owner/repo/skill]         # Update skill(s) to latest
 skillshub update --prune                     # Update all, uninstalling skills removed upstream
@@ -23,6 +24,28 @@ skillshub install-all                       # Install all from all added taps
 `update` keeps installed copies of skills that disappear upstream unless you pass `--prune`. Pruning removes the local install and tries to remove its matching agent symlinks, just like `uninstall`.
 
 `prune` only removes; it never updates or installs anything else. It checks each source that still has installed skills — refreshing the tap's clone or fetching the gist — and uninstalls a skill only when the source confirms it is gone. Sources it cannot verify (failed pull, fetch, or scan) keep their skills, skills from removed taps (`tap remove --keep-skills`) are always kept, and any failed check or removal makes the command exit nonzero. Use it when cleanup is the only goal; see [Pruning Orphaned Skills](prune-orphaned-skills.md#behavior) and [Prune Command](prune-command.md).
+
+## Skill Dependencies
+
+A skill declares what it needs in `SKILL.md`, one full `owner/repo/skill` name per line:
+
+```yaml
+metadata:
+  skillshub-requires: |-
+    - anthropics/skills/pdf
+```
+
+| Command | What it does about dependencies |
+|---|---|
+| `install`, `install-all`, `tap install-all`, `tap add --install`, `star-list --install` | Installs everything required, dependencies first. `install --no-deps` turns this off. |
+| `add`, `update`, `tap update --install-new` | Reports missing dependencies and the `skillshub install` command that fixes them. `add` and `--install-new` also warn about name clashes with required skills. |
+| `uninstall`, `prune`, `update --prune`, `tap update --prune`, `tap remove`, TUI deletes | Warns when a remaining skill requires a removed one, and names remaining skills whose declarations cannot be read. Never blocks. |
+| `doctor` | Counts unreadable declarations, missing dependencies and name clashes with required skills as issues. |
+| `project sync` | Ignores dependencies. |
+
+Before adding a tap that a dependency needs, `install` asks on the terminal (default no). Without a terminal it installs nothing and prints the `skillshub tap add` commands. That confirmation prevents accidental additions, not a coding agent that runs the printed commands itself. Skills from taps you have already added install without a prompt, and dependency content is not pinned. Skillshub only installs dependencies: the skill's instructions must still tell the agent to use them.
+
+See [Skill dependencies](skill-dependencies.md) for the declaration rules.
 
 ## Project Skills
 
@@ -43,6 +66,8 @@ skillshub tui                               # Interactive, tap-centric skill man
 1. **Tap list** (top level): `↑/↓` or `j/k` to move, `Enter` to enter the focused tap, `d`, `Delete`, or `Backspace` to delete the focused tap (uninstalls all its skills after a `y/N` confirm; the default tap cannot be deleted), plus trailing `Update everything` and `Quit` rows.
 2. **Tap view**: `View/manage skills` or `Delete this tap…` (same deletion flow, reachable from inside the tap too).
 3. **Skill list**: multi-select the tap's skills (space to toggle, type to filter; installed ones are pre-checked), then choose `Uninstall selected` or `Update selected`.
+
+Both delete flows show which remaining skills require the ones being removed before asking for confirmation.
 
 Requires a terminal (TTY); use the subcommands above in scripts. `Esc` cancels the current prompt and backs up one level (at the tap list it exits); `q` quits from the tap list only — inside the inquire prompts it is a filter keystroke. `Ctrl-C` exits.
 

@@ -241,6 +241,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
 
@@ -259,6 +260,7 @@ mod tests {
             source_url: None,
             source_path: None,
             gist_updated_at: None,
+            installed_as_dependency: false,
         };
 
         add_installed_skill(&mut db, "tap/skill", skill);
@@ -303,6 +305,7 @@ mod tests {
             source_url: None,
             source_path: None,
             gist_updated_at: None,
+            installed_as_dependency: false,
         };
         let skill2 = InstalledSkill {
             tap: "tap1".to_string(),
@@ -312,6 +315,7 @@ mod tests {
             source_url: None,
             source_path: None,
             gist_updated_at: None,
+            installed_as_dependency: false,
         };
         let skill3 = InstalledSkill {
             tap: "tap2".to_string(),
@@ -321,6 +325,7 @@ mod tests {
             source_url: None,
             source_path: None,
             gist_updated_at: None,
+            installed_as_dependency: false,
         };
 
         add_installed_skill(&mut db, "tap1/skill1", skill1);

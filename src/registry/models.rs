@@ -107,6 +107,10 @@ pub struct InstalledSkill {
     /// Gist updated_at timestamp for tracking gist skill freshness (None for non-gist skills)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gist_updated_at: Option<String>,
+
+    /// Pulled in by another skill and never installed or added by name
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installed_as_dependency: bool,
 }
 
 impl InstalledSkill {
@@ -503,6 +507,7 @@ mod tests {
             source_url: Some("https://gist.github.com/garrytan/001f9074cab1a8f545ebecbc73a813df".to_string()),
             source_path: None,
             gist_updated_at: Some("2025-01-15T10:30:00Z".to_string()),
+            installed_as_dependency: false,
         };
 
         let json = serde_json::to_string(&skill).unwrap();

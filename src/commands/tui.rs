@@ -9,9 +9,10 @@ use std::io::{IsTerminal, Write};
 
 use crate::paths::get_skills_install_dir;
 use crate::registry::db::{self, init_db, save_db};
+use crate::registry::deps::warn_removal;
 use crate::registry::models::Database;
 use crate::registry::skill::remove_installed_skills_batch;
-use crate::registry::tap::{get_tap_registry, list_tap_summaries, remove_tap, TapSummary};
+use crate::registry::tap::{get_tap_registry, list_tap_summaries, remove_tap_already_warned, TapSummary};
 use crate::registry::{update_skill, UpdateSelection};
 
 const UPDATE_EVERYTHING: &str = "Update everything";
@@ -315,7 +316,12 @@ fn delete_tap_flow(tap_name: &str) -> Result<bool> {
         return Ok(false);
     }
 
-    let prompt = delete_confirm_prompt(tap_name, db::get_skills_from_tap(&db, tap_name).len());
+    let installed: Vec<String> = db::get_skills_from_tap(&db, tap_name)
+        .into_iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    warn_removal(&db, &installed)?;
+    let prompt = delete_confirm_prompt(tap_name, installed.len());
 
     let confirmed = match Confirm::new(&prompt).with_default(false).prompt() {
         Ok(c) => c,
@@ -329,7 +335,7 @@ fn delete_tap_flow(tap_name: &str) -> Result<bool> {
         return Ok(false);
     }
 
-    remove_tap(tap_name, false)?;
+    remove_tap_already_warned(tap_name)?;
     Ok(true)
 }
 
@@ -473,6 +479,7 @@ fn manage_skills(tap_name: &str) -> Result<()> {
                 }
             };
 
+            warn_removal(&db, &plan)?;
             let count = plan.len();
             let confirmed = match Confirm::new(&format!("Uninstall {} skill(s): {}?", count, plan.join(", ")))
                 .with_default(false)
@@ -580,6 +587,7 @@ mod tests {
                 source_url: None,
                 source_path: None,
                 gist_updated_at: None,
+                installed_as_dependency: false,
             },
         );
     }
