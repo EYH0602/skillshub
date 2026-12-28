@@ -17,19 +17,36 @@ Install skills once and link them to every detected agent so all of your agents 
 
 ## Installation
 
-### From Homebrew
+### Homebrew (recommended on macOS)
+
+Homebrew downloads a prebuilt binary and installs shell completions. You can install and upgrade Skillshub without installing Rust or compiling it locally.
 
 ```bash
 brew install EYH0602/tap/skillshub
 ```
 
-Works on macOS and on x86_64 Linux with glibc 2.39 or later (such as Ubuntu 24.04). Shell completions are included. Run `brew upgrade skillshub` to upgrade.
+The formula also supports x86_64 Linux with glibc 2.39 or later (such as Ubuntu 24.04).
 
-If you installed Skillshub with Cargo before, run `cargo uninstall skillshub` so your shell does not keep using the old copy.
+To upgrade an existing Homebrew installation:
 
-### From Cargo
+```bash
+brew upgrade skillshub
+```
 
-Requires Rust 1.85 or later.
+**Switching from Cargo?** Install the Homebrew version first, then remove the Cargo copy and verify which executable your shell uses:
+
+```bash
+cargo uninstall skillshub
+hash -r
+command -v skillshub
+skillshub --version
+```
+
+Your settings, installed skills, and agent links stay in place.
+
+### Cargo
+
+Cargo compiles Skillshub locally and requires Rust 1.85 or later.
 
 ```bash
 cargo install skillshub
