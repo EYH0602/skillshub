@@ -202,6 +202,12 @@ pub(super) fn discover_external_skills(
         .external
         .iter()
         .filter(|(name, skill)| {
+            // Link excludes ignored sources. Leave their records alone until an explicit scan.
+            if db.ignored_agents.contains(&skill.source_agent)
+                && !agents.iter().any(|agent| agent.name == skill.source_agent)
+            {
+                return false;
+            }
             managed_names.contains(name.as_str())
                 || !fs::symlink_metadata(&skill.source_path).is_ok_and(|metadata| metadata.is_dir())
                 || !has_skill_file(&skill.source_path)

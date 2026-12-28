@@ -19,10 +19,13 @@ pub struct Database {
     #[serde(default)]
     pub external: HashMap<String, ExternalSkill>,
 
-    /// Agents that have been linked (e.g., ".claude", ".codex")
-    /// This tracks which agents skillshub has set up, regardless of skill count
+    /// Managed link status at the last link or refresh.
     #[serde(default)]
     pub linked_agents: HashSet<String>,
+
+    /// Agent names excluded from normal listings and automatic linking.
+    #[serde(default)]
+    pub ignored_agents: HashSet<String>,
 }
 
 /// Information about a configured tap

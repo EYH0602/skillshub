@@ -236,12 +236,22 @@ authentication). `GH_TOKEN` takes precedence when both are set, matching the
 ### Agent Linking
 
 ```bash
-# Link installed skills to all detected agents
+# Link installed skills to detected agents that aren't ignored
 skillshub link
 
-# Show which agents are detected
+# Show detected agents and check their saved link status
 skillshub agents
+skillshub agents refresh
+
+# Stop syncing an unused agent without deleting its files
+skillshub agents ignore cursor
+skillshub agents --all
+skillshub agents unignore cursor
 ```
+
+Skillshub detects configuration directories, not installed apps. If you uninstall Cursor but keep `~/.cursor`, `refresh` corrects the `linked` status without hiding Cursor. Use `ignore cursor` to hide it and skip it as both a source and destination during linking, including automatic linking after installation. `--all` shows ignored agents even if their directories are gone. `unignore` restores participation on the next `link`.
+
+`linked` means at least one live link to a Skillshub-managed skill at the last check. External skills alone don't count. These agent commands never remove links, skills or configuration directories. Ignoring an agent does not exempt it from explicit cleanup. See [Agent status and preferences](docs/agent-refresh-ignore.md).
 
 ### External Skills Management
 
@@ -381,7 +391,7 @@ skillshub doctor
 1. Skills are organized by source: `~/.skillshub/skills/<owner>/<repo>/<skill>/`
 2. A database at `~/.skillshub/db.json` tracks installed skills and their versions
 3. Running `skillshub link` creates per-skill symlinks in each agent's skills directory
-4. External skills (from other sources) are discovered and synced to all agents
+4. External skills are discovered and synced to agents that aren't ignored
 5. Re-run `skillshub link` any time to keep all agents synchronized
 
 ## Skill Format

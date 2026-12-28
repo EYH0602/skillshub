@@ -1,122 +1,219 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
+use std::collections::HashSet;
 use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::Path;
 use tabled::{
     settings::{Padding, Style},
     Table,
 };
 
-use crate::agent::{discover_agents, known_agent_names, AgentRow};
-use crate::paths::display_path_with_tilde;
-use crate::registry::db::load_db;
+use crate::agent::{agent_candidates, canonical_agent_name, discover_agents, known_agent_names, AgentInfo, AgentRow};
+use crate::cli::AgentCommand;
+use crate::paths::{display_path_with_tilde, get_skills_install_dir};
+use crate::registry::db::{load_db, save_db};
+use crate::registry::models::Database;
 
-/// Count skills in an agent's skills directory
-/// Returns (total, managed_by_skillshub, external)
-fn count_skills_in_dir(skills_path: &std::path::Path, db: &crate::registry::models::Database) -> (usize, usize, usize) {
-    if !skills_path.exists() || !skills_path.is_dir() {
-        return (0, 0, 0);
+fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
     }
-
-    let entries: Vec<_> = match fs::read_dir(skills_path) {
-        Ok(entries) => entries
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let path = e.path();
-                // Count directories and symlinks (skills are either real dirs or symlinks)
-                path.is_dir() || path.is_symlink()
-            })
-            .collect(),
-        Err(_) => return (0, 0, 0),
-    };
-
-    let total = entries.len();
-    let mut managed = 0;
-    let mut external = 0;
-
-    for entry in entries {
-        let skill_name = entry.file_name().to_string_lossy().to_string();
-
-        // Check if this skill is managed by skillshub (exists in db.installed)
-        let is_managed = db.installed.values().any(|s| s.skill == skill_name);
-
-        // Check if this skill is tracked as external
-        let is_external = db.external.contains_key(&skill_name);
-
-        if is_managed {
-            managed += 1;
-        } else if is_external {
-            external += 1;
-        } else {
-            // Untracked skill - count as external (not managed by skillshub)
-            external += 1;
-        }
-    }
-
-    (total, managed, external)
 }
 
-/// Show discovered coding agents
-pub fn show_agents() -> Result<()> {
-    let agents = discover_agents();
+fn is_skill(path: &Path) -> io::Result<bool> {
+    Ok(optional(fs::metadata(path.join("SKILL.md")))?.is_some_and(|m| m.is_file()))
+}
 
-    if agents.is_empty() {
-        println!("No coding agents found.");
-        println!();
-        println!("Looked for: {}", known_agent_names());
-        return Ok(());
+// Old installations linked the whole store. Do not follow nested directory symlinks.
+fn legacy_skill_count(root: &Path) -> io::Result<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            count += if is_skill(&entry.path())? {
+                1
+            } else {
+                legacy_skill_count(&entry.path())?
+            };
+        }
     }
+    Ok(count)
+}
 
-    // Load database to check which skills are managed
-    let db = load_db().unwrap_or_default();
+#[derive(Default)]
+struct Counts {
+    managed: usize,
+    other: usize,
+}
 
-    let rows: Vec<AgentRow> = agents
-        .iter()
-        .map(|agent| {
-            let agent_name = agent.name.to_string();
-            let skills_path = agent.path.join(agent.skills_subdir);
-
-            // Count skills in the directory
-            let (total, managed, external) = count_skills_in_dir(&skills_path, &db);
-
-            // Status is "linked" if the agent is recorded in the database
-            let status = if db.linked_agents.contains(&agent_name) {
-                "✓ linked"
-            } else {
-                "○ not linked"
+/// Inspect actual targets, not database names. A shared directory alias is not a managed link.
+fn inspect(path: &Path, store: &Path) -> io::Result<Counts> {
+    let mut counts = Counts::default();
+    let Some(meta) = optional(fs::symlink_metadata(path))? else {
+        return Ok(counts);
+    };
+    if meta.is_symlink() {
+        if optional(path.canonicalize())?.as_deref() == Some(store) {
+            counts.managed = legacy_skill_count(store)?;
+        }
+        return Ok(counts);
+    }
+    if !meta.is_dir() {
+        return Ok(counts);
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            let Some(target) = optional(entry.path().canonicalize())? else {
+                continue;
             };
-
-            // Format skills column: show count or "-" if not linked
-            let skills = if db.linked_agents.contains(&agent_name) {
-                if total > 0 {
-                    format!("{} ({} managed, {} other)", total, managed, external)
-                } else {
-                    "0".to_string()
-                }
-            } else {
-                "-".to_string()
-            };
-
-            AgentRow {
-                name: agent_name,
-                status,
-                skills,
-                path: display_path_with_tilde(&skills_path),
+            if !fs::metadata(&target)?.is_dir() {
+                continue;
             }
-        })
-        .collect();
+            if target != store && target.starts_with(store) && is_skill(&target)? {
+                counts.managed += 1;
+                continue;
+            }
+        } else if !kind.is_dir() {
+            continue;
+        }
+        counts.other += 1;
+    }
+    Ok(counts)
+}
 
-    let table = Table::new(rows)
-        .with(Style::rounded())
-        .with(Padding::new(1, 1, 0, 1))
-        .to_string();
+pub(super) fn reconcile(agent: &AgentInfo, store: &Path, linked: &mut HashSet<String>) {
+    let path = agent.path.join(agent.skills_subdir);
+    match inspect(&path, store) {
+        Ok(counts) if counts.managed > 0 => {
+            linked.insert(agent.name.to_owned());
+        }
+        Ok(_) => {
+            linked.remove(agent.name);
+        }
+        Err(error) => eprintln!(
+            "Warning: could not inspect {}; keeping previous status: {error}",
+            path.display()
+        ),
+    }
+}
 
-    println!("{}", table);
-    println!();
+fn refresh(db: &mut Database) -> Result<()> {
+    let root = get_skills_install_dir()?;
+    let store = optional(root.canonicalize())?.unwrap_or(root);
+    let before = db.linked_agents.clone();
+    let candidates = agent_candidates();
+    db.linked_agents
+        .retain(|name| candidates.iter().any(|a| a.name == name));
+    for agent in &candidates {
+        reconcile(agent, &store, &mut db.linked_agents);
+    }
+    if before != db.linked_agents {
+        save_db(db)?;
+    }
+    for name in before.difference(&db.linked_agents) {
+        println!("{name}: cleared linked status");
+    }
+    for name in db.linked_agents.difference(&before) {
+        println!("{name}: linked");
+    }
+    println!("Refreshed agent status. {} linked.", db.linked_agents.len());
+    Ok(())
+}
+
+fn set_ignored(db: &mut Database, input: &str, ignore: bool) -> Result<()> {
+    let name = canonical_agent_name(input)
+        .with_context(|| format!("Unknown agent: {input}. Expected one of: {}", known_agent_names()))?;
+    let changed = if ignore {
+        db.ignored_agents.insert(name.to_owned())
+    } else {
+        db.ignored_agents.remove(name)
+    };
+    if changed {
+        save_db(db)?;
+    }
     println!(
-        "{} Run {} to link skills to agents",
-        "Tip:".cyan(),
-        "skillshub link".bold()
+        "{name}: {}. Existing links unchanged.",
+        if ignore { "ignored" } else { "not ignored" }
     );
+    Ok(())
+}
 
+pub fn show_agents(all: bool, action: Option<AgentCommand>) -> Result<()> {
+    let mut db = load_db()?;
+    match action {
+        Some(AgentCommand::Ignore { agent }) => return set_ignored(&mut db, &agent, true),
+        Some(AgentCommand::Unignore { agent }) => return set_ignored(&mut db, &agent, false),
+        Some(AgentCommand::Refresh) => return refresh(&mut db),
+        None => {}
+    }
+    let store = get_skills_install_dir()?;
+    let store = store.canonicalize().unwrap_or(store);
+    let mut rows = Vec::new();
+    for agent in discover_agents() {
+        let ignored = db.ignored_agents.contains(agent.name);
+        if ignored && !all {
+            continue;
+        }
+        let path = agent.path.join(agent.skills_subdir);
+        let linked = db.linked_agents.contains(agent.name);
+        let status = if linked { "✓ linked" } else { "○ not linked" };
+        let skills = if !linked {
+            "-".to_string()
+        } else {
+            match inspect(&path, &store) {
+                Ok(Counts { managed: 0, other: 0 }) => "0".to_string(),
+                Ok(Counts { managed, other }) => format!("{} ({managed} managed, {other} other)", managed + other),
+                Err(_) => "unknown".to_string(),
+            }
+        };
+        rows.push(AgentRow {
+            name: agent.name.to_owned(),
+            status: if ignored {
+                format!("ignored, {status}")
+            } else {
+                status.to_owned()
+            },
+            skills,
+            path: display_path_with_tilde(&path),
+        });
+    }
+    if all {
+        let mut missing: Vec<_> = db
+            .ignored_agents
+            .iter()
+            .filter(|name| !rows.iter().any(|row| row.name == **name))
+            .collect();
+        missing.sort();
+        for name in missing {
+            rows.push(AgentRow {
+                name: name.clone(),
+                status: "ignored, missing".into(),
+                skills: "-".into(),
+                path: "-".into(),
+            });
+        }
+    }
+    if rows.is_empty() {
+        if db.ignored_agents.is_empty() {
+            println!("No coding agents found.\n\nLooked for: {}", known_agent_names());
+        } else {
+            println!("No active agents found. Run skillshub agents --all to see ignored agents.");
+        }
+    } else {
+        println!(
+            "{}",
+            Table::new(rows).with(Style::rounded()).with(Padding::new(1, 1, 0, 1))
+        );
+        println!(
+            "\n{} Run {} to recheck link status",
+            "Tip:".cyan(),
+            "skillshub agents refresh".bold()
+        );
+    }
     Ok(())
 }

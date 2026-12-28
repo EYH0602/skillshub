@@ -7,6 +7,8 @@ It provides a CLI to install, manage, and link reusable skills to various coding
 
 For architecture, CLI reference, supported agents, and skill/tap formats, see `docs/`.
 
+`agents refresh` reconciles live managed links without migrating skills or changing agent files. Keep directory detection separate from the saved `ignored_agents` preference: `agents --all` and refresh include ignored agents, while `link` skips them as sources and destinations. Explicit cleanup still sees all detected agents. See [Agent status and preferences](docs/agent-refresh-ignore.md).
+
 Global external discovery reads `~/.agents/skills` and agent directories. `external scan --project <DIR>` only reports project skills; it must not open or migrate the global database. See [External skill discovery](docs/external-skill-discovery.md).
 
 Crush (`.crush`) uses a platform-specific user directory. Discover it separately from the home-relative agent paths used by project scans. Do not use Claude, project `.crush` directories, or `CRUSH_SKILLS_DIR` as substitutes. See [Supported agents](docs/architecture.md#supported-agents).

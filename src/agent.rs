@@ -77,39 +77,30 @@ pub struct AgentRow {
     #[tabled(rename = "Agent")]
     pub name: String,
     #[tabled(rename = "Status")]
-    pub status: &'static str,
+    pub status: String,
     #[tabled(rename = "Skills")]
     pub skills: String,
     #[tabled(rename = "Path")]
     pub path: String,
 }
 
-/// Discover coding agents on the system
-pub fn discover_agents() -> Vec<AgentInfo> {
+/// Include absent destinations so refresh can distinguish missing paths from I/O errors.
+pub fn agent_candidates() -> Vec<AgentInfo> {
     let mut agents = Vec::new();
     let home = get_home_dir();
 
     if let Some(home) = &home {
         for (name, agent_dir, skills_subdir) in KNOWN_AGENTS.iter().chain(USER_AGENTS) {
-            let agent_path = home.join(agent_dir);
-            let exists = if *name == ".antigravity" {
-                (agent_path.exists() && agent_path.is_dir())
-                    || (home.join(".gemini/antigravity-cli").exists() && home.join(".gemini/antigravity-cli").is_dir())
-            } else {
-                agent_path.exists() && agent_path.is_dir()
-            };
-            if exists {
-                agents.push(AgentInfo {
-                    name,
-                    path: agent_path,
-                    skills_subdir,
-                });
-            }
+            agents.push(AgentInfo {
+                name,
+                path: home.join(agent_dir),
+                skills_subdir,
+            });
         }
     }
 
     // Crush's user skills directory is platform-specific, not a project scan path.
-    if let Some(path) = crush_config_dir(home.as_deref()).filter(|path| path.is_dir()) {
+    if let Some(path) = crush_config_dir(home.as_deref()) {
         agents.push(AgentInfo {
             name: CRUSH_NAME,
             path,
@@ -120,15 +111,34 @@ pub fn discover_agents() -> Vec<AgentInfo> {
     agents
 }
 
-/// Get a comma-separated list of known agent names
-pub fn known_agent_names() -> String {
+pub fn discover_agents() -> Vec<AgentInfo> {
+    agent_candidates()
+        .into_iter()
+        .filter(|agent| {
+            agent.path.is_dir()
+                || (agent.name == ".antigravity"
+                    && agent
+                        .path
+                        .parent()
+                        .is_some_and(|root| root.join("antigravity-cli").is_dir()))
+        })
+        .collect()
+}
+
+fn known_names() -> impl Iterator<Item = &'static str> {
     KNOWN_AGENTS
         .iter()
         .chain(USER_AGENTS)
         .map(|(name, _, _)| *name)
         .chain(std::iter::once(CRUSH_NAME))
-        .collect::<Vec<_>>()
-        .join(", ")
+}
+
+pub fn canonical_agent_name(input: &str) -> Option<&'static str> {
+    known_names().find(|name| *name == input || name.strip_prefix('.') == Some(input))
+}
+
+pub fn known_agent_names() -> String {
+    known_names().collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -165,6 +175,17 @@ mod tests {
         assert!(names.contains(".pi"));
         assert!(names.contains(".omp"));
         assert!(names.contains(".crush"));
+    }
+
+    #[test]
+    fn accepts_only_known_agent_names_with_optional_dot() {
+        for name in known_names() {
+            assert_eq!(canonical_agent_name(name), Some(name));
+            assert_eq!(canonical_agent_name(&name[1..]), Some(name));
+        }
+        for invalid in ["", "..cursor", "unknown", "pi/agent"] {
+            assert_eq!(canonical_agent_name(invalid), None);
+        }
     }
 
     #[test]

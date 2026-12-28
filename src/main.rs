@@ -41,8 +41,12 @@ fn main() -> Result<()> {
         return registry::tap::add_local_tap(path, name, branch.as_deref(), *install);
     }
 
-    // Project commands never open or migrate the global installation database.
-    if !matches!(cli.command, Commands::Migrate | Commands::Project(_)) && needs_migration()? {
+    // Project commands avoid global state; agent commands must not move legacy skills.
+    if !matches!(
+        cli.command,
+        Commands::Migrate | Commands::Project(_) | Commands::Agents { .. }
+    ) && needs_migration()?
+    {
         migrate_old_installations()?;
     }
 
@@ -63,7 +67,7 @@ fn main() -> Result<()> {
         Commands::Search { query } => search_skills(&query)?,
         Commands::Info { name } => show_skill_info(&name)?,
         Commands::Link => link_to_agents()?,
-        Commands::Agents => show_agents()?,
+        Commands::Agents { all, action } => show_agents(all, action)?,
         Commands::Tap(tap_cmd) => match tap_cmd {
             TapCommands::Add {
                 url, install, branch, ..
