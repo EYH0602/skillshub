@@ -201,11 +201,12 @@ pub fn link_to_agents() -> Result<()> {
 }
 
 fn reads_global_shared_skills(agent: &str) -> bool {
-    // Matches Vercel's readsCanonicalGlobally for agents Skillshub knows.
+    // Matches Vercel's readsCanonicalGlobally for agents Skillshub knows, plus
+    // Pi and Oh My Pi, which also load ~/.agents/skills by default.
     // Antigravity uses the shared store only within projects.
     matches!(
         agent,
-        ".cline" | ".codex" | ".copilot" | ".cursor" | ".gemini" | ".kimi" | ".opencode" | ".warp"
+        ".cline" | ".codex" | ".copilot" | ".cursor" | ".gemini" | ".kimi" | ".omp" | ".opencode" | ".pi" | ".warp"
     )
 }
 

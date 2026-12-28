@@ -300,11 +300,15 @@ Skillshub automatically detects and links to these coding agents:
 | Warp     | `~/.warp`      | `~/.warp/skills`      |
 | Cline    | `~/.cline`     | `~/.cline/skills`     |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` |
+| Pi       | `~/.pi/agent`  | `~/.pi/agent/skills`  |
+| Oh My Pi | `~/.omp/agent` | `~/.omp/agent/skills` |
 | Crush    | `~/.config/crush` (Unix default) | `~/.config/crush/skills` (Unix default) |
 
 Skillshub detects Crush as `.crush` when its user directory already exists. On Unix, an absolute `XDG_CONFIG_HOME` sets the directory to `$XDG_CONFIG_HOME/crush`. On Windows, Skillshub uses `%LOCALAPPDATA%\crush` or falls back to `%USERPROFILE%\AppData\Local\crush`.
 
 `skillshub link` writes to the `skills` subdirectory even if Claude is also detected. Skillshub does not use a project's `.crush/skills` directory or the `CRUSH_SKILLS_DIR` override for linking.
+
+Skillshub detects Pi as `.pi` and Oh My Pi as `.omp` when their `agent` directories exist. It uses the default paths above and ignores `PI_CODING_AGENT_DIR`. See [Pi and Oh My Pi support](docs/pi-omp-support.md).
 
 ## GitHub API & Authentication
 

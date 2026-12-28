@@ -106,8 +106,10 @@ Local directory layout:
 | Augment  | `~/.augment`   | `~/.augment/skills`   |
 | Warp     | `~/.warp`      | `~/.warp/skills`      |
 | Cline    | `~/.cline`     | `~/.cline/skills`     |
+| Pi       | `~/.pi/agent`  | `~/.pi/agent/skills`  |
+| Oh My Pi | `~/.omp/agent` | `~/.omp/agent/skills` |
 
-To add a new agent, update `KNOWN_AGENTS` in `src/agent.rs`.
+To add a new agent, update `KNOWN_AGENTS` in `src/agent.rs`, or `USER_AGENTS` if its user directory differs from its project directory.
 
 ## Skill Format
 
