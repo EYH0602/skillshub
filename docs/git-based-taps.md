@@ -75,9 +75,13 @@ The source repository and its Git metadata must be separate from the resolved ma
 
 ### `src/registry/tap.rs`
 
-- **`discover_skills_from_local()`** — Walks a local clone using `walkdir` crate, finding all `SKILL.md` files. Skips `.git`, `node_modules`, `target`, `test`, `tests`, `examples`, `fixtures`, `vendor`, `benchmark`, and dot-prefixed directories. Warns on duplicate skill names and malformed frontmatter; frontmatter that is not valid YAML is parsed leniently with a warning (see `lenient-frontmatter.md`).
+- **`discover_skills_from_local()`** — Walks a local clone using `walkdir` crate, finding all `SKILL.md` files. Skips `.git`, `node_modules`, `target`, `test`, `tests`, `examples`, `fixtures`, `vendor`, `benchmark`, and dot-prefixed directories. Warns on malformed frontmatter and on [conflicting skill copies](#duplicate-skill-names); frontmatter that is not valid YAML is parsed leniently with a warning (see `lenient-frontmatter.md`).
 - **`add_tap()`** — Clones repo, discovers skills, caches registry.
 - **`update_single_tap()`** — Pulls/re-clones, re-discovers, diffs old vs new registry.
+
+### `src/registry/duplicates.rs`
+
+Chooses between same-name copies in one tap and decides whether to report the others. See [Duplicate skill names](#duplicate-skill-names).
 
 ### `src/registry/skill.rs`
 
@@ -87,6 +91,21 @@ The source repository and its Git metadata must be separate from the resolved ma
 ### `src/commands/doctor.rs`
 
 Diagnostic checks: git health, clone integrity, installed skill files, orphan clone detection.
+
+## Duplicate Skill Names
+
+When several `SKILL.md` files in a tap declare the same name, one is used, in this order: `skills/<name>/SKILL.md`, `skill/<name>/SKILL.md`, the root `SKILL.md`, then other paths alphabetically. There is one exception: if that copy lacks a file the skill refers to, and a copy with an identical `SKILL.md` and no conflicting files has it, the complete copy is used, so that the skill works once installed. When the `SKILL.md` files differ, the order always applies and the warning says if the copy used lacks a file.
+
+The other copies are dropped without a warning only if they are interchangeable with the one used:
+
+- `SKILL.md` is byte-identical.
+- Companion files that exist in both copies have the same content and executable bit. Symlinks count as missing, because installs skip them.
+- Two copies in subdirectories contain the same files.
+- A copy in a subdirectory has no files that the root lacks, and does not refer to a file that only the root has. Other root files, such as a README or CI scripts, are ignored. References are found by searching the skill's text for file and directory names, so ordinary words can match and cause an unnecessary warning, and a file described only in general terms is not recognized.
+- If the skill contains code, the root has no additional files in or below the directory of that code, because code can load them without naming them.
+- The skill does not refer to a path outside its own directory, such as `../shared/guide.md`.
+
+Otherwise the scan warns with the tap, the copy kept, the copy skipped and the reason.
 
 ## Breaking Changes (from 0.2.x)
 

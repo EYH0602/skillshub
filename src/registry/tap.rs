@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use colored::Colorize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use tabled::{
     settings::{Padding, Style},
@@ -11,6 +11,7 @@ use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
 use super::deps::{is_interrupt, report_dependencies, terminal_installer, warn_removal, Installer, MissingTap};
+use super::duplicates::{choose_copy, copy_priority};
 use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
     discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
@@ -785,14 +786,16 @@ pub(crate) fn discover_skills_from_local(clone_dir: &Path, tap_name: &str) -> Re
 /// Describe a duplicate skill name within a tap.
 ///
 /// `kept_dir` and `skipped_dir` are relative to the tap root; an empty
-/// directory is the root itself, shown as plain `SKILL.md`.
-fn duplicate_skill_message(tap_name: &str, name: &str, kept_dir: &str, skipped_dir: &str) -> String {
+/// directory is the root itself, shown as plain `SKILL.md`. `reason` says why
+/// the copies are not interchangeable.
+fn duplicate_skill_message(tap_name: &str, name: &str, kept_dir: &str, skipped_dir: &str, reason: &str) -> String {
     format!(
-        "Duplicate skill name '{}' in tap '{}': kept {}, skipped {}",
+        "Duplicate skill name '{}' in tap '{}': kept {}, skipped {} ({})",
         name,
         tap_name,
         Path::new(kept_dir).join("SKILL.md").display(),
-        Path::new(skipped_dir).join("SKILL.md").display()
+        Path::new(skipped_dir).join("SKILL.md").display(),
+        reason
     )
 }
 
@@ -804,9 +807,13 @@ fn duplicate_skill_message(tap_name: &str, name: &str, kept_dir: &str, skipped_d
 /// SKILL.md file could not be read — so absence of a skill name proves
 /// nothing and must not authorize deletions.
 ///
+/// When several files declare one skill name, [`choose_copy`] picks the one
+/// used. The others are dropped silently if they are interchangeable with it
+/// and reported otherwise.
+///
 /// `tap_name` is only used to identify the tap in warnings.
 pub(super) fn walk_local_skills(clone_dir: &Path, tap_name: &str) -> Result<HashMap<String, SkillEntry>> {
-    let mut skills: HashMap<String, SkillEntry> = HashMap::new();
+    let mut copies: BTreeMap<String, Vec<SkillEntry>> = BTreeMap::new();
     let skip_dirs = [
         ".git",
         "node_modules",
@@ -859,27 +866,30 @@ pub(super) fn walk_local_skills(clone_dir: &Path, tap_name: &str) -> Result<Hash
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or_default();
 
-                    // Warn on duplicate skill names
-                    if let Some(kept) = skills.get(&name) {
-                        eprintln!(
-                            "  {} {}",
-                            "!".yellow(),
-                            duplicate_skill_message(tap_name, &name, &kept.path, &skill_path)
-                        );
-                    } else {
-                        skills.insert(
-                            name.clone(),
-                            SkillEntry {
-                                path: skill_path,
-                                description,
-                                homepage: None,
-                            },
-                        );
-                    }
+                    copies.entry(name).or_default().push(SkillEntry {
+                        path: skill_path,
+                        description,
+                        homepage: None,
+                    });
                 }
                 Err(err) => warn_invalid_frontmatter(&rel_path.display().to_string(), &err),
             }
         }
+    }
+
+    let mut skills = HashMap::new();
+    for (name, mut entries) in copies {
+        entries.sort_by_cached_key(|entry| copy_priority(&name, &entry.path));
+        let dirs: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        let (kept, conflicts) = choose_copy(clone_dir, &dirs);
+        for (skipped, reason) in conflicts {
+            eprintln!(
+                "  {} {}",
+                "!".yellow(),
+                duplicate_skill_message(tap_name, &name, dirs[kept], dirs[skipped], &reason)
+            );
+        }
+        skills.insert(name, entries.swap_remove(kept));
     }
 
     Ok(skills)
@@ -1846,28 +1856,32 @@ mod tests {
 
         let registry = discover_skills_from_local(temp.path(), "test/tap").unwrap();
 
-        // Only one entry should exist (the first occurrence wins)
+        // Neither path is conventional, so the lexically first one wins
         assert_eq!(registry.skills.len(), 1);
-        assert!(registry.skills.contains_key("duplicate-name"));
+        assert_eq!(registry.skills["duplicate-name"].path, "dir-a");
+        assert_eq!(
+            registry.skills["duplicate-name"].description.as_deref(),
+            Some("First occurrence")
+        );
     }
 
     #[test]
     fn test_duplicate_skill_message_identifies_tap_and_paths() {
         assert_eq!(
-            duplicate_skill_message("owner/repo", "humanizer", "skills/a", "skills/b"),
-            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped skills/b/SKILL.md"
+            duplicate_skill_message("owner/repo", "humanizer", "skills/a", "skills/b", "SKILL.md differs"),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped skills/b/SKILL.md (SKILL.md differs)"
         );
     }
 
     #[test]
     fn test_duplicate_skill_message_shows_root_as_skill_md() {
         assert_eq!(
-            duplicate_skill_message("owner/repo", "humanizer", "skills/a", ""),
-            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped SKILL.md"
+            duplicate_skill_message("owner/repo", "humanizer", "skills/a", "", "SKILL.md differs"),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped SKILL.md (SKILL.md differs)"
         );
         assert_eq!(
-            duplicate_skill_message("owner/repo", "humanizer", "", "skills/a"),
-            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept SKILL.md, skipped skills/a/SKILL.md"
+            duplicate_skill_message("owner/repo", "humanizer", "", "skills/a", "SKILL.md differs"),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept SKILL.md, skipped skills/a/SKILL.md (SKILL.md differs)"
         );
     }
 

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-27
+
+### Fixed
+
+- A tap that ships the same skill at several paths, such as `SKILL.md` and `skills/<name>/SKILL.md`, no longer causes a duplicate skill name warning when the copies are interchangeable. Copies with a different `SKILL.md`, or with different or missing companion files, are still reported, now with the reason.
+- The copy used no longer depends on directory order: `skills/<name>/`, then `skill/<name>/`, then the tap root, then other paths alphabetically. If that copy lacks a file the skill refers to and another copy with the same `SKILL.md` has it, the complete copy is used.
+- `skillshub update` records the new source path when a skill moved within its tap.
+
 ## [1.7.1] - 2026-12-27
 
 ### Fixed
@@ -333,6 +341,7 @@ Limits: skills from already-added taps install without a prompt; dependency cont
 - Anthropic skills as the default tap.
 - Basic table-formatted output for skill listings.
 
+[1.7.2]: https://github.com/EYH0602/skillshub/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/EYH0602/skillshub/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/EYH0602/skillshub/compare/v1.6.3...v1.7.0
 [1.6.3]: https://github.com/EYH0602/skillshub/compare/v1.6.2...v1.6.3

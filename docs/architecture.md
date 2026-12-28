@@ -23,6 +23,7 @@ skillshub/
 │       ├── db.rs               # Database operations (~/.skillshub/db.json)
 │       ├── git.rs              # Git CLI operations (clone, pull, ensure_clone)
 │       ├── github.rs           # GitHub API (gists, star lists, URL parsing)
+│       ├── duplicates.rs       # Same-name skill copies within a tap
 │       ├── tap.rs              # Tap management + local skill discovery
 │       ├── skill.rs            # Skill install/uninstall/update
 │       └── migration.rs        # Old installation migration
