@@ -94,17 +94,18 @@ Diagnostic checks: git health, clone integrity, installed skill files, orphan cl
 
 ## Duplicate Skill Names
 
-When several `SKILL.md` files in a tap declare the same name, one is used, in this order: `skills/<name>/SKILL.md`, `skill/<name>/SKILL.md`, the root `SKILL.md`, then other paths alphabetically.
+When several `SKILL.md` files in a tap declare the same name, one is used, in this order: `skills/<name>/SKILL.md`, `skill/<name>/SKILL.md`, the root `SKILL.md`, then other paths alphabetically. There is one exception: if that copy lacks a file the skill refers to, and a copy with an identical `SKILL.md` and no conflicting files has it, the complete copy is used, so that the skill works once installed. When the `SKILL.md` files differ, the order always applies and the warning says if the copy used lacks a file.
 
 The other copies are dropped without a warning only if they are interchangeable with the one used:
 
 - `SKILL.md` is byte-identical.
-- Companion files that exist in both copies have the same content, type and executable bit.
+- Companion files that exist in both copies have the same content and executable bit. Symlinks count as missing, because installs skip them.
 - Two copies in subdirectories contain the same files.
-- A copy in a subdirectory has no files that the root lacks, and does not refer to a file that only the root has. Other root files, such as a README or CI scripts, are ignored. References are found by searching the skill's text for file and directory names, so ordinary words can match and cause an unnecessary warning.
+- A copy in a subdirectory has no files that the root lacks, and does not refer to a file that only the root has. Other root files, such as a README or CI scripts, are ignored. References are found by searching the skill's text for file and directory names, so ordinary words can match and cause an unnecessary warning, and a file described only in general terms is not recognized.
+- If the skill contains code, the root has no additional files in or below the directory of that code, because code can load them without naming them.
 - The skill does not refer to a path outside its own directory, such as `../shared/guide.md`.
 
-Otherwise the scan warns with the tap, the copy kept, the copy skipped and the first difference found.
+Otherwise the scan warns with the tap, the copy kept, the copy skipped and the reason.
 
 ## Breaking Changes (from 0.2.x)
 

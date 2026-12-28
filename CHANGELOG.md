@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A tap that ships the same skill at several paths, such as `SKILL.md` and `skills/<name>/SKILL.md`, no longer causes a duplicate skill name warning when the copies are interchangeable. Copies with a different `SKILL.md`, or with different or missing companion files, are still reported, now with the reason.
-- The copy used no longer depends on directory order: `skills/<name>/`, then `skill/<name>/`, then the tap root, then other paths alphabetically.
+- The copy used no longer depends on directory order: `skills/<name>/`, then `skill/<name>/`, then the tap root, then other paths alphabetically. If that copy lacks a file the skill refers to and another copy with the same `SKILL.md` has it, the complete copy is used.
+- `skillshub update` records the new source path when a skill moved within its tap.
 
 ## [1.7.1] - 2026-12-27
 

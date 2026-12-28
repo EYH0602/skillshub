@@ -11,7 +11,7 @@ use walkdir::WalkDir;
 
 use super::db::{self, DEFAULT_TAP_NAME};
 use super::deps::{is_interrupt, report_dependencies, terminal_installer, warn_removal, Installer, MissingTap};
-use super::duplicates::{copy_difference, copy_priority};
+use super::duplicates::{choose_copy, copy_priority};
 use super::git::{git_clone, local_git_dirs, pull_or_reclone};
 use super::github::{
     discover_skills_from_repo, fetch_star_list_repos, is_gist_url, is_safe_skill_name, is_valid_repo_id,
@@ -807,9 +807,9 @@ fn duplicate_skill_message(tap_name: &str, name: &str, kept_dir: &str, skipped_d
 /// SKILL.md file could not be read — so absence of a skill name proves
 /// nothing and must not authorize deletions.
 ///
-/// When several files declare one skill name, the copy that comes first in
-/// [`copy_priority`] order is used. The others are dropped silently if they are
-/// interchangeable with it and reported otherwise.
+/// When several files declare one skill name, [`choose_copy`] picks the one
+/// used. The others are dropped silently if they are interchangeable with it
+/// and reported otherwise.
 ///
 /// `tap_name` is only used to identify the tap in warnings.
 pub(super) fn walk_local_skills(clone_dir: &Path, tap_name: &str) -> Result<HashMap<String, SkillEntry>> {
@@ -880,18 +880,16 @@ pub(super) fn walk_local_skills(clone_dir: &Path, tap_name: &str) -> Result<Hash
     let mut skills = HashMap::new();
     for (name, mut entries) in copies {
         entries.sort_by_cached_key(|entry| copy_priority(&name, &entry.path));
-        let mut entries = entries.into_iter();
-        let Some(kept) = entries.next() else { continue };
-        for skipped in entries {
-            if let Some(reason) = copy_difference(clone_dir, &kept.path, &skipped.path) {
-                eprintln!(
-                    "  {} {}",
-                    "!".yellow(),
-                    duplicate_skill_message(tap_name, &name, &kept.path, &skipped.path, &reason)
-                );
-            }
+        let dirs: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        let (kept, conflicts) = choose_copy(clone_dir, &dirs);
+        for (skipped, reason) in conflicts {
+            eprintln!(
+                "  {} {}",
+                "!".yellow(),
+                duplicate_skill_message(tap_name, &name, dirs[kept], dirs[skipped], &reason)
+            );
         }
-        skills.insert(name, kept);
+        skills.insert(name, entries.swap_remove(kept));
     }
 
     Ok(skills)

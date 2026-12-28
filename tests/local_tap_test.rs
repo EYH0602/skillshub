@@ -511,7 +511,8 @@ fn identical_skill_copies_are_deduplicated_unless_a_companion_file_is_missing() 
     let entry = &db["taps"]["local/copies"]["cached_registry"]["skills"]["humanizer"];
     assert_eq!(entry["path"], "skill/humanizer");
 
-    // Both copies now need a script that only the root one has
+    // Both copies now need a script that only the root one has, so an update
+    // must switch to the root copy instead of installing a broken skill.
     for path in ["SKILL.md", "skill/humanizer/SKILL.md"] {
         skill(&source.join(path), "humanizer", "Run scripts/run.sh");
     }
@@ -519,9 +520,36 @@ fn identical_skill_copies_are_deduplicated_unless_a_companion_file_is_missing() 
     fs::write(source.join("scripts/run.sh"), "true").unwrap();
     f.commit(&source, "add script");
 
-    let output = f.cli(&["tap", "update", "local/copies"]);
+    let output = f.cli(&["update", "local/copies/humanizer"]);
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     success(output);
-    let expected = "kept skill/humanizer/SKILL.md, skipped SKILL.md (the kept copy has no scripts/run.sh)";
+    let expected = "kept SKILL.md, skipped skill/humanizer/SKILL.md (the skipped copy has no scripts/run.sh)";
     assert!(stderr.contains(expected), "{stderr}");
+    let installed = f.home.join(".skillshub/skills/local/copies/humanizer");
+    assert!(installed.join("scripts/run.sh").is_file());
+    assert_eq!(f.db()["installed"]["local/copies/humanizer"]["source_path"], "");
+}
+
+#[test]
+fn root_install_moves_to_the_nested_copy_only_when_the_commit_changes() {
+    let f = Fixture::new();
+    let source = f.project.join("copies");
+    f.init_repo(&source);
+    skill(&source.join("SKILL.md"), "humanizer", "Same text");
+    fs::write(source.join("README.md"), "Repository file").unwrap();
+    f.commit(&source, "root copy");
+    success(f.cli(&["tap", "add", "--local", "copies", "--name", "local/copies", "--install"]));
+
+    let installed = f.home.join(".skillshub/skills/local/copies/humanizer");
+    let source_path = || f.db()["installed"]["local/copies/humanizer"]["source_path"].clone();
+    success(f.cli(&["update", "local/copies/humanizer"]));
+    assert_eq!(source_path(), "");
+    assert!(installed.join("README.md").is_file());
+
+    skill(&source.join("skills/humanizer/SKILL.md"), "humanizer", "Same text");
+    f.commit(&source, "add nested copy");
+    success(f.cli(&["update", "local/copies/humanizer"]));
+    assert_eq!(source_path(), "skills/humanizer");
+    assert!(installed.join("SKILL.md").is_file());
+    assert!(!installed.join("README.md").exists());
 }

@@ -876,6 +876,7 @@ pub fn update_skill(selection: UpdateSelection, prune: bool) -> Result<()> {
                 let old_commit = installed.commit.as_deref().unwrap_or("unknown");
                 if let Some(skill) = db.installed.get_mut(&skill_name) {
                     skill.commit = Some(new_commit.clone());
+                    skill.source_path = Some(skill_path.clone());
                     skill.installed_at = Utc::now();
                 }
                 println!("  {} {} ({} -> {})", "✓".green(), skill_name, old_commit, new_commit);

@@ -36,61 +36,117 @@ pub(super) fn copy_priority(name: &str, dir: &str) -> (u8, String) {
     (rank, dir.to_string())
 }
 
-/// Why the `skipped` copy cannot be dropped silently, or `None` when the two
-/// copies are interchangeable. Directories are relative to `clone_dir`.
-pub(super) fn copy_difference(clone_dir: &Path, kept: &str, skipped: &str) -> Option<String> {
-    compare_copies(clone_dir, kept, skipped)
-        .unwrap_or_else(|err| Some(format!("the copies could not be compared: {:#}", err)))
+/// Result of comparing the kept copy of a skill with another one.
+#[derive(Default)]
+struct Comparison {
+    /// Why the other copy cannot be dropped silently
+    differences: Vec<String>,
+    /// The copies agree on everything they share, and only the other copy has
+    /// all the files the skill refers to
+    other_is_complete: bool,
 }
 
-fn compare_copies(clone_dir: &Path, kept: &str, skipped: &str) -> Result<Option<String>> {
+/// Choose between the copies of one skill, given as directories relative to
+/// `clone_dir` in [`copy_priority`] order.
+///
+/// The first copy is used unless it lacks a file the skill refers to and a
+/// later copy with the same `SKILL.md` has it. Returns the index of the copy
+/// used, and the index of every other copy that is not interchangeable with it,
+/// with the reason.
+pub(super) fn choose_copy(clone_dir: &Path, dirs: &[&str]) -> (usize, Vec<(usize, String)>) {
+    let mut kept = 0;
+    for other in 1..dirs.len() {
+        if compare_copies(clone_dir, dirs[kept], dirs[other]).is_ok_and(|c| c.other_is_complete) {
+            kept = other;
+        }
+    }
+    let conflicts = (0..dirs.len())
+        .filter(|other| *other != kept)
+        .filter_map(|other| copy_difference(clone_dir, dirs[kept], dirs[other]).map(|reason| (other, reason)))
+        .collect();
+    (kept, conflicts)
+}
+
+/// Why the `skipped` copy cannot be dropped silently, or `None` when the two
+/// copies are interchangeable.
+fn copy_difference(clone_dir: &Path, kept: &str, skipped: &str) -> Option<String> {
+    match compare_copies(clone_dir, kept, skipped) {
+        Ok(comparison) if comparison.differences.is_empty() => None,
+        Ok(comparison) => Some(comparison.differences.join("; ")),
+        Err(err) => Some(format!("the copies could not be compared: {:#}", err)),
+    }
+}
+
+fn compare_copies(clone_dir: &Path, kept: &str, skipped: &str) -> Result<Comparison> {
     let kept_root = clone_dir.join(kept);
     let skipped_root = clone_dir.join(skipped);
-    if !same_entry(&kept_root.join(SKILL_FILE), &skipped_root.join(SKILL_FILE))? {
-        return Ok(Some("SKILL.md differs".to_string()));
-    }
-
     let kept_files = companion_files(&kept_root, &skipped_root)?;
     let skipped_files = companion_files(&skipped_root, &kept_root)?;
 
-    for (relative, kept_path) in &kept_files {
-        if let Some(skipped_path) = skipped_files.get(relative) {
-            if !same_entry(kept_path, skipped_path)? {
-                return Ok(Some(format!("{} differs", relative.display())));
+    let mut differences = Vec::new();
+    if !same_file(&kept_root.join(SKILL_FILE), &skipped_root.join(SKILL_FILE))? {
+        differences.push("SKILL.md differs".to_string());
+    } else {
+        for (relative, kept_path) in &kept_files {
+            if let Some(skipped_path) = skipped_files.get(relative) {
+                if !same_file(kept_path, skipped_path)? {
+                    differences.push(format!("{} differs", relative.display()));
+                    break;
+                }
             }
         }
     }
+    let conflicting = !differences.is_empty();
 
     // The tap root also holds repository files (README, CI, tests), so a file
-    // found only there counts only if the skill refers to it. Any other
+    // found only there counts only if the skill may use it. Any other
     // directory belongs to the skill, so every file in it counts.
     let references = if kept.is_empty() {
         References::read(&skipped_root, &skipped_files)?
     } else {
         References::read(&kept_root, &kept_files)?
     };
-    let missing = |dir: &str, files: &BTreeMap<PathBuf, PathBuf>, others: &BTreeMap<PathBuf, PathBuf>| {
+    let missing = |files: &BTreeMap<PathBuf, PathBuf>, others: &BTreeMap<PathBuf, PathBuf>| -> Vec<PathBuf> {
         files
             .keys()
-            .find(|file| !others.contains_key(*file) && (!dir.is_empty() || references.mentions(file)))
-            .map(|file| file.display().to_string())
+            .filter(|file| !others.contains_key(*file))
+            .cloned()
+            .collect()
     };
-    if let Some(file) = missing(skipped, &skipped_files, &kept_files) {
-        return Ok(Some(format!("the kept copy has no {}", file)));
+    let missing_in_kept = missing(&skipped_files, &kept_files);
+    let missing_in_skipped = missing(&kept_files, &skipped_files);
+    // Name a file the skill refers to rather than one that merely differs
+    let used = |files: &[PathBuf]| files.iter().find(|file| references.mentions(file)).cloned();
+    let used_in_skipped = used(&missing_in_kept);
+    let used_in_kept = used(&missing_in_skipped);
+    let other_is_complete = !conflicting && used_in_skipped.is_some() && used_in_kept.is_none();
+
+    let reported = |dir: &str, used: Option<PathBuf>, files: &[PathBuf]| {
+        used.or_else(|| files.first().filter(|_| !dir.is_empty()).cloned())
+    };
+    if let Some(file) = reported(skipped, used_in_skipped, &missing_in_kept) {
+        differences.push(format!("the kept copy has no {}", file.display()));
     }
-    if let Some(file) = missing(kept, &kept_files, &skipped_files) {
-        return Ok(Some(format!("the skipped copy has no {}", file)));
+    if let Some(file) = reported(kept, used_in_kept, &missing_in_skipped) {
+        differences.push(format!("the skipped copy has no {}", file.display()));
     }
 
     // Relative paths that leave the skill directory resolve differently from
     // each location.
-    Ok(references
-        .outside
-        .map(|path| format!("the skill refers to {}, outside its directory", path)))
+    if differences.is_empty() {
+        if let Some(path) = references.outside {
+            differences.push(format!("the skill refers to {}, outside its directory", path));
+        }
+    }
+    Ok(Comparison {
+        differences,
+        other_is_complete,
+    })
 }
 
-/// Files and symlinks of the skill in `root`, keyed by relative path, without
-/// its `SKILL.md`, `.git`, and the `other` copy when that is nested in `root`.
+/// Files of the skill in `root`, keyed by relative path, without its
+/// `SKILL.md`, `.git`, and the `other` copy when that is nested in `root`.
+/// Symlinks are left out because installs skip them.
 fn companion_files(root: &Path, other: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let mut files = BTreeMap::new();
     let walk = WalkDir::new(root)
@@ -99,23 +155,17 @@ fn companion_files(root: &Path, other: &Path) -> Result<BTreeMap<PathBuf, PathBu
     for entry in walk {
         let entry = entry?;
         let relative = entry.path().strip_prefix(root)?;
-        if !entry.file_type().is_dir() && relative != Path::new(SKILL_FILE) {
+        if entry.file_type().is_file() && relative != Path::new(SKILL_FILE) {
             files.insert(relative.to_path_buf(), entry.path().to_path_buf());
         }
     }
     Ok(files)
 }
 
-/// Compare type, executable bit and content. Symlinks are not followed.
-fn same_entry(a: &Path, b: &Path) -> Result<bool> {
-    let metadata = |path: &Path| fs::symlink_metadata(path).with_context(|| format!("cannot read {}", path.display()));
+/// Compare content and executable bit.
+fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    let metadata = |path: &Path| fs::metadata(path).with_context(|| format!("cannot read {}", path.display()));
     let (a_meta, b_meta) = (metadata(a)?, metadata(b)?);
-    if a_meta.file_type() != b_meta.file_type() {
-        return Ok(false);
-    }
-    if a_meta.is_symlink() {
-        return Ok(fs::read_link(a)? == fs::read_link(b)?);
-    }
     Ok(a_meta.len() == b_meta.len() && is_executable(&a_meta) == is_executable(&b_meta) && read(a)? == read(b)?)
 }
 
@@ -143,6 +193,10 @@ struct References {
     words: HashSet<String>,
     /// Lowercase words used as part of a path, quoted, or called a directory
     path_words: HashSet<String>,
+    /// Lowercase words of the companion files
+    companion_words: HashSet<String>,
+    /// Directories that hold the skill's own code
+    code_dirs: Vec<PathBuf>,
     /// First relative path that leaves the skill directory
     outside: Option<String>,
 }
@@ -153,12 +207,17 @@ impl References {
             text: String::new(),
             words: HashSet::new(),
             path_words: HashSet::new(),
+            companion_words: HashSet::new(),
+            code_dirs: Vec::new(),
             outside: None,
         };
         references.add(Path::new(SKILL_FILE), &read(&root.join(SKILL_FILE))?);
         for (relative, path) in files {
-            if !fs::symlink_metadata(path)?.is_symlink() {
-                references.add(relative, &read(path)?);
+            let content = read(path)?;
+            references.add(relative, &content);
+            if is_code(relative) || content.starts_with(b"#!") || is_executable(&fs::metadata(path)?) {
+                let dir = relative.parent().unwrap_or(Path::new(""));
+                references.code_dirs.push(dir.to_path_buf());
             }
         }
         Ok(references)
@@ -169,6 +228,7 @@ impl References {
         let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
 
         let mut end = 0;
+        let mut previous = "";
         while let Some(start) = text[end..].find(is_word).map(|i| end + i) {
             end = text[start..].find(|c| !is_word(c)).map_or(text.len(), |i| start + i);
             let word = &text[start..end];
@@ -181,11 +241,16 @@ impl References {
                 || quoted
                 || following.starts_with("director")
                 || following.starts_with("folder")
+                || matches!(previous, "import" | "from" | "-m")
             {
                 self.path_words.insert(word.to_lowercase());
             }
             self.words.insert(word.to_string());
             self.words.insert(word.to_lowercase());
+            if file != Path::new(SKILL_FILE) {
+                self.companion_words.insert(word.to_lowercase());
+            }
+            previous = word;
         }
 
         if self.outside.is_none() {
@@ -200,7 +265,13 @@ impl References {
         self.text.push('\n');
     }
 
+    /// Whether the skill may use the file at `relative`.
     fn mentions(&self, relative: &Path) -> bool {
+        // Code can load files next to it without naming them, for example with
+        // a glob or a package import.
+        if self.code_dirs.iter().any(|dir| relative.starts_with(dir)) {
+            return true;
+        }
         let in_mentioned_dir =
             relative
                 .parent()
@@ -239,12 +310,23 @@ impl References {
             // Case-sensitive, so `license: MIT` does not refer to LICENSE
             return self.words.contains(name.as_ref());
         }
-        let is_code = relative
-            .extension()
-            .is_some_and(|ext| CODE_EXTENSIONS.iter().any(|code| ext.eq_ignore_ascii_case(code)));
-        let stem = relative.file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
-        self.text.contains(&name.to_lowercase()) || (is_code && stem.is_some_and(|stem| self.words.contains(&stem)))
+        if self.text.contains(&name.to_lowercase()) {
+            return true;
+        }
+        // Names without their extension: `python -m helper`, "the style-guide",
+        // or `require("./data")` in a companion file. A single common word in
+        // SKILL.md is not enough for other files.
+        let Some(stem) = relative.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()) else {
+            return false;
+        };
+        self.companion_words.contains(&stem)
+            || (self.words.contains(&stem) && (is_code(relative) || stem.contains(['-', '_'])))
     }
+}
+
+fn is_code(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|ext| CODE_EXTENSIONS.iter().any(|code| ext.eq_ignore_ascii_case(code)))
 }
 
 fn is_plain_word(name: &str) -> bool {
@@ -333,6 +415,8 @@ mod tests {
             ("Open templates\\a.txt", "templates/a.txt"),
             ("See [guide](my%20guide.md)", "my guide.md"),
             ("Run python -m helper", "helper.py"),
+            ("Run python -m helper", "helper/__main__.py"),
+            ("Follow the style-guide", "docs/style-guide.md"),
             ("Follow LICENSE", "LICENSE"),
         ] {
             assert_eq!(
@@ -340,21 +424,83 @@ mod tests {
                 Some(format!("the kept copy has no {file}")),
                 "{body}"
             );
+            // The root copy is used instead, so the file stays available
+            let temp = tap(&[("SKILL.md", body), ("skills/demo/SKILL.md", body), (file, "content")]);
+            let (kept, conflicts) = choose_copy(temp.path(), &[NESTED, ""]);
+            assert_eq!(kept, 1, "{body}");
+            assert_eq!(conflicts, [(0, format!("the skipped copy has no {file}"))]);
         }
     }
 
     #[test]
-    fn root_files_needed_by_a_companion_file_matter() {
+    fn root_files_a_companion_may_load_matter() {
+        // The nested copy has scripts/run.py but not what the script needs
+        for (script, file) in [
+            ("import helper", "scripts/helper.py"),
+            ("import helper", "scripts/helper/__init__.py"),
+            ("glob('*.json')", "scripts/data.json"),
+            ("require('../config')", "config.json"),
+            ("open(root / 'data' / name)", "data/table.csv"),
+        ] {
+            let temp = tap(&[
+                ("SKILL.md", "Run scripts/run.py"),
+                ("skills/demo/SKILL.md", "Run scripts/run.py"),
+                ("scripts/run.py", script),
+                ("skills/demo/scripts/run.py", script),
+                (file, "content"),
+                ("README.md", "repository"),
+            ]);
+            let (kept, conflicts) = choose_copy(temp.path(), &[NESTED, ""]);
+            assert_eq!(kept, 1, "{script}");
+            assert_eq!(conflicts, [(0, format!("the skipped copy has no {file}"))]);
+        }
+    }
+
+    #[test]
+    fn priority_holds_when_no_copy_is_clearly_better() {
+        let kept = |files: &[(&str, &str)], dirs: &[&str]| {
+            let (kept, conflicts) = choose_copy(tap(files).path(), dirs);
+            assert_eq!(conflicts.len(), dirs.len() - 1);
+            (kept, conflicts[0].1.clone())
+        };
+        let script = ("scripts/run.sh", "run");
+        // Different SKILL.md: still says that the kept copy is incomplete
         assert_eq!(
-            root_difference(
-                "Run run.py",
+            kept(
                 &[
-                    ("run.py", "import helper"),
-                    ("skills/demo/run.py", "import helper"),
-                    ("helper.py", "pass"),
+                    ("SKILL.md", "Other"),
+                    ("skills/demo/SKILL.md", "Run scripts/run.sh"),
+                    script
                 ],
+                &[NESTED, ""]
             ),
-            Some("the kept copy has no helper.py".to_string())
+            (0, "SKILL.md differs; the kept copy has no scripts/run.sh".to_string())
+        );
+        // Each copy lacks a file of the other
+        let body = "Run scripts/run.sh and read more.md";
+        assert_eq!(
+            kept(
+                &[
+                    ("SKILL.md", body),
+                    ("skills/demo/SKILL.md", body),
+                    script,
+                    ("skills/demo/more.md", "x")
+                ],
+                &[NESTED, ""]
+            ),
+            (
+                0,
+                "the kept copy has no scripts/run.sh; the skipped copy has no more.md".to_string()
+            )
+        );
+        // The missing file is not used by the skill
+        assert_eq!(
+            kept(
+                &[("a/SKILL.md", "Body"), ("b/SKILL.md", "Body"), ("b/LICENSE", "MIT")],
+                &["a", "b"]
+            )
+            .0,
+            0
         );
     }
 
@@ -389,7 +535,10 @@ mod tests {
             difference(&[("b/data.txt", "x"), ("b/more.txt", "x")]).unwrap(),
             "the kept copy has no more.txt"
         );
-        assert_eq!(difference(&[("b/SKILL.md", "Other")]).unwrap(), "SKILL.md differs");
+        assert_eq!(
+            difference(&[("b/SKILL.md", "Other"), ("b/data.txt", "y")]).unwrap(),
+            "SKILL.md differs"
+        );
     }
 
     #[test]
@@ -413,7 +562,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn executable_bits_and_symlinks_are_compared() {
+    fn executable_bits_are_compared_and_symlinks_count_as_missing() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
         let temp = tap(&[
@@ -426,10 +575,13 @@ mod tests {
         fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(copy_difference(temp.path(), "a", "b").unwrap(), "run differs");
 
-        // Installs skip symlinks, so a link is not equal to the file it names
+        // Installs skip symlinks, so a link does not provide the file it names
         fs::remove_file(&run).unwrap();
         symlink("../b/run", &run).unwrap();
-        assert_eq!(copy_difference(temp.path(), "a", "b").unwrap(), "run differs");
+        assert_eq!(
+            copy_difference(temp.path(), "a", "b").unwrap(),
+            "the kept copy has no run"
+        );
     }
 
     #[test]
@@ -437,6 +589,6 @@ mod tests {
         let temp = tap(&[("a/SKILL.md", "Body")]);
         assert!(copy_difference(temp.path(), "a", "gone")
             .unwrap()
-            .starts_with("the copies could not be compared: cannot read "));
+            .starts_with("the copies could not be compared: "));
     }
 }
