@@ -317,7 +317,7 @@ fn check_source(db: &Database, source: &Source) -> Result<UpstreamSkills> {
 
             // A complete scan with no skills is a valid empty source; an
             // interrupted scan returns Err and keeps every installed skill.
-            let names = walk_local_skills(&clone_dir)?.into_keys().collect();
+            let names = walk_local_skills(&clone_dir, tap_name)?.into_keys().collect();
             Ok(UpstreamSkills::Clone { names, clone_dir })
         }
     }
@@ -866,7 +866,7 @@ mod tests {
             return;
         }
 
-        let walked = walk_local_skills(temp.path());
+        let walked = walk_local_skills(temp.path(), "test/tap");
         let discovered = super::super::tap::discover_skills_from_local(temp.path(), "test/tap");
         fs::set_permissions(&skill_md, readable).unwrap();
 
@@ -882,7 +882,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         fs::write(temp.path().join("README.md"), "# no skills").unwrap();
 
-        let walked = walk_local_skills(temp.path()).expect("empty walk should complete");
+        let walked = walk_local_skills(temp.path(), "test/tap").expect("empty walk should complete");
         assert!(walked.is_empty(), "no SKILL.md files means an empty source");
 
         let discovered = super::super::tap::discover_skills_from_local(temp.path(), "test/tap");
