@@ -1,5 +1,6 @@
 pub mod db;
 pub mod deps;
+mod duplicates;
 pub mod git;
 pub mod github;
 pub mod migration;

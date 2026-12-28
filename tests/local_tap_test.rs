@@ -485,16 +485,43 @@ fn duplicate_skill_warning_names_tap_and_the_kept_and_skipped_paths() {
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     success(output);
 
-    // Directory walk order is filesystem-dependent, so take the winner from the
-    // registry and check that the warning agrees with it.
     let db = f.db();
     let entry = &db["taps"]["local/dupes"]["cached_registry"]["skills"]["humanizer"];
-    let (kept, skipped) = match entry["path"].as_str().unwrap() {
-        "" => ("SKILL.md", "skills/humanizer/SKILL.md"),
-        "skills/humanizer" => ("skills/humanizer/SKILL.md", "SKILL.md"),
-        other => panic!("unexpected path {other}"),
-    };
-    let expected =
-        format!("  ! Duplicate skill name 'humanizer' in tap 'local/dupes': kept {kept}, skipped {skipped}\n");
-    assert!(stderr.contains(&expected), "{stderr}");
+    assert_eq!(entry["path"], "skills/humanizer");
+    let expected = "  ! Duplicate skill name 'humanizer' in tap 'local/dupes': \
+                    kept skills/humanizer/SKILL.md, skipped SKILL.md (SKILL.md differs)\n";
+    assert!(stderr.contains(expected), "{stderr}");
+}
+
+#[test]
+fn identical_skill_copies_are_deduplicated_unless_a_companion_file_is_missing() {
+    let f = Fixture::new();
+    let source = f.project.join("copies");
+    f.init_repo(&source);
+    skill(&source.join("SKILL.md"), "humanizer", "Same text");
+    skill(&source.join("skill/humanizer/SKILL.md"), "humanizer", "Same text");
+    fs::write(source.join("README.md"), "Repository file").unwrap();
+    f.commit(&source, "identical copies");
+
+    let output = f.cli(&["tap", "add", "--local", "copies", "--name", "local/copies", "--install"]);
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    success(output);
+    assert!(!stderr.contains("Duplicate skill name"), "{stderr}");
+    let db = f.db();
+    let entry = &db["taps"]["local/copies"]["cached_registry"]["skills"]["humanizer"];
+    assert_eq!(entry["path"], "skill/humanizer");
+
+    // Both copies now need a script that only the root one has
+    for path in ["SKILL.md", "skill/humanizer/SKILL.md"] {
+        skill(&source.join(path), "humanizer", "Run scripts/run.sh");
+    }
+    fs::create_dir(source.join("scripts")).unwrap();
+    fs::write(source.join("scripts/run.sh"), "true").unwrap();
+    f.commit(&source, "add script");
+
+    let output = f.cli(&["tap", "update", "local/copies"]);
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    success(output);
+    let expected = "kept skill/humanizer/SKILL.md, skipped SKILL.md (the kept copy has no scripts/run.sh)";
+    assert!(stderr.contains(expected), "{stderr}");
 }
