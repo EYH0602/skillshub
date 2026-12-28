@@ -769,7 +769,7 @@ where
 /// (e.g. the prune command distinguishes a confirmed empty tap from an
 /// interrupted scan).
 pub(crate) fn discover_skills_from_local(clone_dir: &Path, tap_name: &str) -> Result<TapRegistry> {
-    let skills = walk_local_skills(clone_dir)?;
+    let skills = walk_local_skills(clone_dir, tap_name)?;
 
     if skills.is_empty() {
         anyhow::bail!("No skills found in local clone (no valid SKILL.md files detected)");
@@ -782,6 +782,20 @@ pub(crate) fn discover_skills_from_local(clone_dir: &Path, tap_name: &str) -> Re
     })
 }
 
+/// Describe a duplicate skill name within a tap.
+///
+/// `kept_dir` and `skipped_dir` are relative to the tap root; an empty
+/// directory is the root itself, shown as plain `SKILL.md`.
+fn duplicate_skill_message(tap_name: &str, name: &str, kept_dir: &str, skipped_dir: &str) -> String {
+    format!(
+        "Duplicate skill name '{}' in tap '{}': kept {}, skipped {}",
+        name,
+        tap_name,
+        Path::new(kept_dir).join("SKILL.md").display(),
+        Path::new(skipped_dir).join("SKILL.md").display()
+    )
+}
+
 /// Walk a local tap clone and collect skill entries from valid SKILL.md files.
 ///
 /// `Ok(map)` means the walk completed; an empty map is therefore a confirmed
@@ -789,8 +803,10 @@ pub(crate) fn discover_skills_from_local(clone_dir: &Path, tap_name: &str) -> Re
 /// scan was interrupted — a directory could not be read mid-walk or a
 /// SKILL.md file could not be read — so absence of a skill name proves
 /// nothing and must not authorize deletions.
-pub(super) fn walk_local_skills(clone_dir: &Path) -> Result<HashMap<String, SkillEntry>> {
-    let mut skills = HashMap::new();
+///
+/// `tap_name` is only used to identify the tap in warnings.
+pub(super) fn walk_local_skills(clone_dir: &Path, tap_name: &str) -> Result<HashMap<String, SkillEntry>> {
+    let mut skills: HashMap<String, SkillEntry> = HashMap::new();
     let skip_dirs = [
         ".git",
         "node_modules",
@@ -844,12 +860,11 @@ pub(super) fn walk_local_skills(clone_dir: &Path) -> Result<HashMap<String, Skil
                         .unwrap_or_default();
 
                     // Warn on duplicate skill names
-                    if skills.contains_key(&name) {
+                    if let Some(kept) = skills.get(&name) {
                         eprintln!(
-                            "  {} Duplicate skill name '{}' at {}, keeping first occurrence",
+                            "  {} {}",
                             "!".yellow(),
-                            name,
-                            skill_path
+                            duplicate_skill_message(tap_name, &name, &kept.path, &skill_path)
                         );
                     } else {
                         skills.insert(
@@ -1834,6 +1849,26 @@ mod tests {
         // Only one entry should exist (the first occurrence wins)
         assert_eq!(registry.skills.len(), 1);
         assert!(registry.skills.contains_key("duplicate-name"));
+    }
+
+    #[test]
+    fn test_duplicate_skill_message_identifies_tap_and_paths() {
+        assert_eq!(
+            duplicate_skill_message("owner/repo", "humanizer", "skills/a", "skills/b"),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped skills/b/SKILL.md"
+        );
+    }
+
+    #[test]
+    fn test_duplicate_skill_message_shows_root_as_skill_md() {
+        assert_eq!(
+            duplicate_skill_message("owner/repo", "humanizer", "skills/a", ""),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept skills/a/SKILL.md, skipped SKILL.md"
+        );
+        assert_eq!(
+            duplicate_skill_message("owner/repo", "humanizer", "", "skills/a"),
+            "Duplicate skill name 'humanizer' in tap 'owner/repo': kept SKILL.md, skipped skills/a/SKILL.md"
+        );
     }
 
     #[test]

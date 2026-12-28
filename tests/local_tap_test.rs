@@ -471,3 +471,30 @@ fn local_git_tap_never_follows_symlinks_in_managed_clone_paths() {
     assert!(source.join(".git").is_dir());
     assert!(source.join("skills/primary/SKILL.md").is_file());
 }
+
+#[test]
+fn duplicate_skill_warning_names_tap_and_the_kept_and_skipped_paths() {
+    let f = Fixture::new();
+    let source = f.project.join("dupes");
+    f.init_repo(&source);
+    skill(&source.join("SKILL.md"), "humanizer", "Root copy");
+    skill(&source.join("skills/humanizer/SKILL.md"), "humanizer", "Nested copy");
+    f.commit(&source, "duplicate skill names");
+
+    let output = f.cli(&["tap", "add", "--local", "dupes", "--name", "local/dupes"]);
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    success(output);
+
+    // Directory walk order is filesystem-dependent, so take the winner from the
+    // registry and check that the warning agrees with it.
+    let db = f.db();
+    let entry = &db["taps"]["local/dupes"]["cached_registry"]["skills"]["humanizer"];
+    let (kept, skipped) = match entry["path"].as_str().unwrap() {
+        "" => ("SKILL.md", "skills/humanizer/SKILL.md"),
+        "skills/humanizer" => ("skills/humanizer/SKILL.md", "SKILL.md"),
+        other => panic!("unexpected path {other}"),
+    };
+    let expected =
+        format!("  ! Duplicate skill name 'humanizer' in tap 'local/dupes': kept {kept}, skipped {skipped}\n");
+    assert!(stderr.contains(&expected), "{stderr}");
+}
