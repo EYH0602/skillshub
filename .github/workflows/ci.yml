@@ -35,6 +35,9 @@ jobs:
             - name: Run pre-commit
               uses: pre-commit/action@v3.0.1
 
+            - name: Homebrew formula generator tests
+              run: python3 -m unittest discover -s scripts
+
             - name: Clippy
               run: cargo clippy --all-targets --all-features -- -D warnings
 

@@ -3,3 +3,4 @@
 .system/
 .envrc
 .references/
+__pycache__/

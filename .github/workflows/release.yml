@@ -88,3 +88,70 @@ jobs:
           files: artifacts/*.tar.gz
           draft: false
           prerelease: false
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: release
+    # Prerelease tags contain a hyphen, such as v2.0.0-rc.1.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: homebrew-tap
+      cancel-in-progress: false
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: skillshub
+          persist-credentials: false
+
+      - name: Checkout tap
+        uses: actions/checkout@v4
+        with:
+          repository: EYH0602/homebrew-tap
+          ref: main
+          path: tap
+          persist-credentials: false
+
+      - name: Download published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > release.json
+          gh release download "$TAG" --pattern 'skillshub-*.tar.gz' --dir assets
+
+      - name: Generate formula
+        run: |
+          python3 skillshub/scripts/homebrew_formula.py \
+            --tag "$TAG" \
+            --release-json release.json \
+            --assets-dir assets \
+            --output tap/Formula/skillshub.rb
+          ruby -c tap/Formula/skillshub.rb
+
+      - name: Commit and push
+        working-directory: tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git add Formula/skillshub.rb
+          if git diff --cached --quiet; then
+            echo "The tap needs no update."
+            exit 0
+          fi
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN is not set. The GitHub Release is published, but the tap is not updated. See docs/homebrew-release.md."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update skillshub to ${TAG#v}"
+          GH_TOKEN="$HOMEBREW_TAP_TOKEN" git \
+            -c credential.helper= \
+            -c credential.helper='!gh auth git-credential' \
+            push origin HEAD:main

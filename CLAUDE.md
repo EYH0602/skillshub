@@ -19,6 +19,8 @@ Pi (`.pi`) and Oh My Pi (`.omp`) use `~/.pi/agent` and `~/.omp/agent`. Keep thes
 
 `project sync` installs pins from the Git repository root's `skillshub.yaml` into `.agents/skills`. `project list` reports only installed skills this project manages. Both bypass global migration and never link to agents. See [Project skills](docs/project-skills.md).
 
+The release workflow updates the formula in `EYH0602/homebrew-tap` with `scripts/homebrew_formula.py` (Python standard library only). If you change release targets or archive names, update the script and its tests too. See [Homebrew release](docs/homebrew-release.md).
+
 ## Development
 
 - Rust 2021 edition, MSRV 1.85 (bound by transitive deps, e.g. `clap_complete` and `unicode-segmentation` via `inquire`/`crossterm`)
@@ -61,6 +63,7 @@ cargo run -- project list
 cargo run -- doctor
 cargo run -- tui
 cargo run -- completions bash
+python3 -m unittest discover -s scripts   # Homebrew formula generator
 ```
 
 `tap update <tap> --install-new` compares the refreshed registry with the previous cache. With no cache it installs nothing. The refresh advances the cache even if an install fails; retry with `skillshub install <tap>/<skill>`. Use `tap install-all <tap>` for all missing skills.
