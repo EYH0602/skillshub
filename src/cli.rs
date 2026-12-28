@@ -76,8 +76,15 @@ pub enum Commands {
     /// Link installed skills to discovered coding agents
     Link,
 
-    /// Show which coding agents are detected on this system
-    Agents,
+    /// Show detected agents or manage their link preferences
+    #[command(args_conflicts_with_subcommands = true)]
+    Agents {
+        /// Include ignored agents, even if no longer detected
+        #[arg(long)]
+        all: bool,
+        #[command(subcommand)]
+        action: Option<AgentCommand>,
+    },
 
     /// Manage skill taps (repositories)
     #[command(subcommand)]
@@ -127,6 +134,16 @@ pub enum Shell {
     Bash,
     Zsh,
     Fish,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// Recheck managed links without changing files in agent directories
+    Refresh,
+    /// Hide an agent and skip it when linking (e.g. cursor or .cursor)
+    Ignore { agent: String },
+    /// Include an agent again without creating links
+    Unignore { agent: String },
 }
 
 #[derive(Subcommand)]

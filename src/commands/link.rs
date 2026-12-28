@@ -17,7 +17,8 @@ pub fn link_to_agents() -> Result<()> {
     let skills_dir = get_skills_install_dir()?;
     let mut db = init_db()?;
 
-    let agents = discover_agents();
+    let mut agents = discover_agents();
+    agents.retain(|agent| !db.ignored_agents.contains(agent.name));
 
     let skills_dir_canonical = skills_dir.canonicalize().unwrap_or_else(|_| skills_dir.clone());
     let shared_dir = global_shared_skills_dir();
@@ -64,6 +65,7 @@ pub fn link_to_agents() -> Result<()> {
     let external_skills: Vec<_> = db
         .external
         .values()
+        .filter(|skill| !db.ignored_agents.contains(&skill.source_agent))
         .filter(|skill| {
             skill.source_agent != SHARED_SKILLS_SOURCE
                 || is_current_shared_skill(&skill.source_path, shared_dir.as_deref())
@@ -99,6 +101,7 @@ pub fn link_to_agents() -> Result<()> {
                     fs::remove_file(&link_path)?;
                     fs::create_dir_all(&link_path)?;
                 } else {
+                    super::agents::reconcile(agent, &skills_dir_canonical, &mut db.linked_agents);
                     println!(
                         "  {} {} ({} exists but is not managed by skillshub)",
                         "!".yellow(),
@@ -108,6 +111,7 @@ pub fn link_to_agents() -> Result<()> {
                     continue;
                 }
             } else if !link_path.is_dir() {
+                db.linked_agents.remove(agent_name);
                 println!(
                     "  {} {} ({} exists but is not a directory)",
                     "!".yellow(),
@@ -175,8 +179,8 @@ pub fn link_to_agents() -> Result<()> {
             external_synced += 1;
         }
 
-        // Mark agent as linked in the database
-        db.linked_agents.insert(agent_name.to_string());
+        // A successful run may have linked zero skills, or skipped existing links.
+        super::agents::reconcile(agent, &skills_dir_canonical, &mut db.linked_agents);
 
         // Print status
         let mut parts = vec![format!("linked {}", linked_count)];

@@ -85,6 +85,27 @@ fn skill(path: &Path, name: &str, description: &str) {
     fs::write(path, format!("---\nname: {name}\ndescription: {description}\n---\n")).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn automatic_install_linking_skips_ignored_agents() {
+    let f = Fixture::new();
+    let source = f.project.join("repo");
+    f.init_repo(&source);
+    skill(&source.join("skills/example/SKILL.md"), "example", "Managed");
+    f.commit(&source, "initial");
+    for name in [".cursor", ".claude"] {
+        fs::create_dir(f.home.join(name)).unwrap();
+    }
+    success(f.cli(&["agents", "ignore", "cursor"]));
+    success(f.cli(&["tap", "add", "--local", "repo", "--name", "local/test", "--install"]));
+    assert!(!f.home.join(".cursor/skills").exists());
+    assert!(f.home.join(".claude/skills/example").is_symlink());
+    success(f.cli(&["agents", "unignore", ".cursor"]));
+    assert!(!f.home.join(".cursor/skills").exists());
+    success(f.cli(&["link"]));
+    assert!(f.home.join(".cursor/skills/example").is_symlink());
+}
+
 #[test]
 fn local_git_tap_installs_and_updates_only_commits_on_the_selected_branch() {
     let f = Fixture::new();

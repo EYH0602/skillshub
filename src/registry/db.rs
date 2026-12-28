@@ -20,7 +20,7 @@ pub fn get_db_path() -> Result<PathBuf> {
 pub fn load_db() -> Result<Database> {
     let db_path = get_db_path()?;
 
-    if !db_path.exists() {
+    if !db_path.try_exists()? && !db_path.is_symlink() {
         return Ok(Database::default());
     }
 
