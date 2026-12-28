@@ -285,6 +285,9 @@ pub fn external_scan_project(project: &Path) -> Result<()> {
     // Vercel uses these project paths for OpenClaw and Kiro CLI.
     scan(project.join("skills"))?;
     scan(project.join(".kiro/skills"))?;
+    // Pi and Oh My Pi keep user skills under `agent/`, but project skills directly here.
+    scan(project.join(".pi/skills"))?;
+    scan(project.join(".omp/skills"))?;
 
     if skills.is_empty() {
         println!("No external project skills found in {}.", project.display());

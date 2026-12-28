@@ -189,7 +189,7 @@ Skillshub auto-detects these and links per-skill into each:
 Claude (`~/.claude`), Codex (`~/.codex`), OpenCode (`~/.opencode`), Aider
 (`~/.aider`), Cursor (`~/.cursor`), Continue (`~/.continue`), Trae, Kimi,
 OpenClaw, ZeroClaw, Kiro (uses `~/.kiro/steering`), Gemini, Copilot, Junie,
-Augment, Warp, Cline.
+Augment, Warp, Cline, Pi (`~/.pi/agent`), Oh My Pi (`~/.omp/agent`).
 
 Run `skillshub agents` to see which are present on the user's machine.
 

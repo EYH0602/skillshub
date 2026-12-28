@@ -25,6 +25,9 @@ pub const KNOWN_AGENTS: &[(&str, &str, &str)] = &[
     (".antigravity", ".gemini/config", "skills"),
 ];
 
+/// User paths that differ from the agent's project directory, so not used for project scans.
+const USER_AGENTS: &[(&str, &str, &str)] = &[(".pi", ".pi/agent", "skills"), (".omp", ".omp/agent", "skills")];
+
 const CRUSH_NAME: &str = ".crush";
 
 fn is_within_test_home(path: &Path, home: &Path) -> bool {
@@ -87,7 +90,7 @@ pub fn discover_agents() -> Vec<AgentInfo> {
     let home = get_home_dir();
 
     if let Some(home) = &home {
-        for (name, agent_dir, skills_subdir) in KNOWN_AGENTS {
+        for (name, agent_dir, skills_subdir) in KNOWN_AGENTS.iter().chain(USER_AGENTS) {
             let agent_path = home.join(agent_dir);
             let exists = if *name == ".antigravity" {
                 (agent_path.exists() && agent_path.is_dir())
@@ -121,6 +124,7 @@ pub fn discover_agents() -> Vec<AgentInfo> {
 pub fn known_agent_names() -> String {
     KNOWN_AGENTS
         .iter()
+        .chain(USER_AGENTS)
         .map(|(name, _, _)| *name)
         .chain(std::iter::once(CRUSH_NAME))
         .collect::<Vec<_>>()
@@ -133,7 +137,7 @@ mod tests {
 
     #[test]
     fn test_known_agents_have_skills_subdir() {
-        for (name, agent, subdir) in KNOWN_AGENTS {
+        for (name, agent, subdir) in KNOWN_AGENTS.iter().chain(USER_AGENTS) {
             assert!(!name.is_empty());
             assert!(!agent.is_empty());
             assert!(!subdir.is_empty());
@@ -158,6 +162,8 @@ mod tests {
         assert!(names.contains(".warp"));
         assert!(names.contains(".cline"));
         assert!(names.contains(".antigravity"));
+        assert!(names.contains(".pi"));
+        assert!(names.contains(".omp"));
         assert!(names.contains(".crush"));
     }
 
