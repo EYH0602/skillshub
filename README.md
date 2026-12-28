@@ -17,7 +17,17 @@ Install skills once and link them to every detected agent so all of your agents 
 
 ## Installation
 
-### From Cargo (recommended)
+### From Homebrew
+
+```bash
+brew install EYH0602/tap/skillshub
+```
+
+Works on macOS and on x86_64 Linux with glibc 2.39 or later (such as Ubuntu 24.04). Shell completions are included. Run `brew upgrade skillshub` to upgrade.
+
+If you installed Skillshub with Cargo before, run `cargo uninstall skillshub` so your shell does not keep using the old copy.
+
+### From Cargo
 
 Requires Rust 1.85 or later.
 
