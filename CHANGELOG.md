@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-27
+
 ### Added
+
+- `skillshub agents refresh` updates recorded link status from managed links on disk without changing any links or skills.
+- `skillshub agents ignore <agent>` hides an agent and skips it during automatic linking. Use `agents unignore <agent>` to restore it or `agents --all` to see ignored and missing agents.
 
 - Install with Homebrew: `brew install EYH0602/tap/skillshub`. Stable releases update the formula automatically. See [Homebrew release](docs/homebrew-release.md).
 
