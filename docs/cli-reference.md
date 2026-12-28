@@ -106,7 +106,11 @@ skillshub tap install-all <owner/repo>      # Install every missing skill from a
 ## Agent Management
 ```bash
 skillshub link                              # Link skills to detected agents
-skillshub agents                            # Show detected agents
+skillshub agents                            # Show detected, non-ignored agents
+skillshub agents --all                      # Include ignored and missing ignored agents
+skillshub agents refresh                    # Recheck managed links without changing files in agent directories
+skillshub agents ignore cursor              # Hide and skip Cursor during linking
+skillshub agents unignore .cursor           # Enable future linking without creating links now
 ```
 
 ## External Skills Management
@@ -116,6 +120,8 @@ skillshub external scan                     # Scan for external skills
 skillshub external scan --project <DIR>     # Report project skills without changing global state
 skillshub external forget <name>            # Stop tracking an external skill
 ```
+
+Agent names accept an optional leading dot. Detection uses configuration directories, not executables. `refresh` updates [saved link status](agent-refresh-ignore.md); it does not hide leftover directories. Ignoring an agent affects linking, not explicit scans or cleanup.
 
 Global discovery checks `~/.agents/skills` and recognized agent directories. `link` shares global external skills without replacing existing entries or duplicating shared-store skills for agents that can read them directly. Project scans report skills in `<DIR>/.agents/skills` and supported project agent directories. They do not write to the database or create links. See [External skill discovery](external-skill-discovery.md) for ownership and cleanup rules.
 
